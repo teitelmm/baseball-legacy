@@ -17,7 +17,7 @@ import { ProfileStore } from './core/storage';
 import { PlayerPreview } from './scene/preview';
 import { Effects } from './scene/effects';
 import { loadQuality, PostFX, type GraphicsQuality } from './scene/postfx';
-import { divePose, fielderReadyPose, pickupPose, reachPose, runPose, throwPose, transferPose } from './scene/animations';
+import { BATTER_STANCE, divePose, fielderReadyPose, pickupPose, reachPose, runPose, throwPose, transferPose } from './scene/animations';
 import { SeasonHub } from './ui/seasonHub';
 import type { Game } from './sim/gameSim';
 import { pointsForGame } from './sim/season';
@@ -305,7 +305,11 @@ if (new URLSearchParams(location.search).has('test')) {
     camShot: (px: number, py: number, pz: number, lx: number, ly: number, lz: number, fov = 50) =>
       cam.setShot('custom', { pos: new THREE.Vector3(px, py, pz), look: new THREE.Vector3(lx, ly, lz), fov }, true),
     /** Hold a fielding pose on the home-screen preview model (for checking animations). */
-    previewPose: (name: string, t = 0, spin = 0.9, dist?: number, focus?: number) => {
+    previewPose: (name: string | null, t = 0, spin = 0.9, dist?: number, focus?: number) => {
+      if (!name) {
+        preview.debugPose = null;
+        return;
+      }
       const poses: Record<string, () => ReturnType<typeof runPose>> = {
         ready: () => fielderReadyPose(0, t),
         run: () => runPose(t, 1),
@@ -315,6 +319,7 @@ if (new URLSearchParams(location.search).has('test')) {
         transfer: () => transferPose(),
         pickup: () => pickupPose(),
         throw: () => throwPose(t),
+        stance: () => BATTER_STANCE,
       };
       preview.debugPose = { pose: poses[name](), rotX: name === 'dive' ? 1.2 : 0, spin, dist, focus };
     },

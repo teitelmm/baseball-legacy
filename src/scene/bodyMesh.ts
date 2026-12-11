@@ -163,13 +163,13 @@ function buildPrims(j: BindJoints, bw: number, lw: number): Prim[] {
     const ua = el.clone().sub(sh);
     const fa = wr.clone().sub(el);
     // Deltoid, biceps, forearm.
-    ell(upper, sh.clone().add(v(out * 0.06, 0.02, 0)), v(0.25 * lw, 0.27 * lw, 0.235 * lw));
+    ell(upper, sh.clone().add(v(out * 0.04, -0.03, 0)), v(0.21 * lw, 0.23 * lw, 0.2 * lw));
     const bic = sh.clone().addScaledVector(ua, 0.45);
     cone(upper, sh, bic, 0.2 * lw, 0.175 * lw);
     cone(upper, bic, el, 0.175 * lw, 0.13 * lw);
     const fm = el.clone().addScaledVector(fa, 0.28);
-    cone(fore, el, fm, 0.13 * lw, 0.145 * lw);
-    cone(fore, fm, wr, 0.145 * lw, 0.09 * lw);
+    cone(fore, el, fm, 0.14 * lw, 0.158 * lw);
+    cone(fore, fm, wr, 0.158 * lw, 0.098 * lw);
     // Quads, knee, calf.
     const hp = j.hip[side];
     const kn = j.knee[side];
@@ -432,6 +432,234 @@ export function shoeMaterial(accent: string): THREE.MeshPhysicalMaterial {
   return m;
 }
 
+// ---------------------------------------------------------------------------
+// Hands and gloves
+
+/** A rigid mesh from a distance field (cached by key). */
+const rigidCache = new Map<string, THREE.BufferGeometry>();
+function rigidMesh(key: string, f: SDF, min: THREE.Vector3, max: THREE.Vector3, step: number): THREE.BufferGeometry {
+  const hit = rigidCache.get(key);
+  if (hit) return hit;
+  const { pos, tris } = polygonize(f, min, max, step);
+  const { normals, index } = finishMesh(f, pos, tris);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geo.setIndex(index);
+  geo.computeBoundingSphere();
+  rigidCache.set(key, geo);
+  return geo;
+}
+
+/**
+ * A hand, origin at the wrist, fingers toward -Y, the palm facing +X and the thumb toward +Z.
+ * `grip` curls the fingers into a fist (around a bat or a ball); otherwise they're relaxed.
+ */
+export function handGeometry(grip: boolean): THREE.BufferGeometry {
+  const v = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
+  const parts: SDF[] = [
+    // Palm: flat and a little wider at the knuckles.
+    ellipsoid(v(-0.005, -0.13, 0.0), v(0.045, 0.1, 0.082)),
+    roundCone(v(0, -0.03, 0), v(0, -0.2, 0), 0.055, 0.05),
+    // Heel of the hand and the wrist.
+    roundCone(v(0, 0.04, 0), v(0, -0.06, 0.01), 0.05, 0.058),
+  ];
+  // Fingers: index (front, near the thumb) to pinky (back); each in three segments.
+  const fingers = [
+    { z: 0.058, len: 0.17 },
+    { z: 0.02, len: 0.185 },
+    { z: -0.02, len: 0.175 },
+    { z: -0.055, len: 0.14 },
+  ];
+  for (const fg of fingers) {
+    const k = v(0.0, -0.215, fg.z);
+    const r = 0.021;
+    if (grip) {
+      // Curl toward the palm (+X), wrapping around something about 0.05 ft across.
+      const a = v(0.035, -0.265, fg.z);
+      const b = v(0.085, -0.25, fg.z * 0.95);
+      const c = v(0.09, -0.19, fg.z * 0.9);
+      parts.push(roundCone(k, a, r * 1.05, r), roundCone(a, b, r, r * 0.95), roundCone(b, c, r * 0.95, r * 0.85));
+    } else {
+      // Relaxed: slightly bent.
+      const a = v(0.012, -0.215 - fg.len * 0.42, fg.z);
+      const b = v(0.035, -0.215 - fg.len * 0.75, fg.z * 0.97);
+      const c = v(0.06, -0.215 - fg.len * 0.95, fg.z * 0.94);
+      parts.push(roundCone(k, a, r * 1.05, r), roundCone(a, b, r, r * 0.93), roundCone(b, c, r * 0.93, r * 0.82));
+    }
+  }
+  // Thumb: from the heel of the hand, out toward +Z and around toward the palm.
+  const t0 = v(0.025, -0.07, 0.05);
+  const t1 = grip ? v(0.06, -0.13, 0.1) : v(0.045, -0.13, 0.11);
+  const t2 = grip ? v(0.1, -0.2, 0.07) : v(0.07, -0.19, 0.13);
+  parts.push(roundCone(t0, t1, 0.03, 0.025), roundCone(t1, t2, 0.025, 0.021));
+  const f: SDF = (x, y, z) => {
+    let d = 1e9;
+    for (const p of parts) d = smin(d, p(x, y, z), 0.018);
+    return d;
+  };
+  return rigidMesh(`hand|${grip}`, f, v(-0.1, -0.42, -0.12), v(0.16, 0.12, 0.2), 0.008);
+}
+
+/**
+ * A fielder's glove, origin at the wrist, fingers toward +Y, the pocket facing +Z and the
+ * thumb toward +X: a padded heel, four finger stalls fanning out, the thumb, webbing
+ * between them, and a pocket.
+ */
+export function gloveGeometry(): THREE.BufferGeometry {
+  const v = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
+  const parts: SDF[] = [
+    ellipsoid(v(-0.02, 0.1, 0.0), v(0.21, 0.2, 0.085)),
+    ellipsoid(v(-0.02, -0.07, -0.01), v(0.15, 0.07, 0.085)),
+  ];
+  const stalls = [
+    { x: 0.08, tip: 0.6, tilt: 0.05 },
+    { x: -0.02, tip: 0.63, tilt: -0.01 },
+    { x: -0.11, tip: 0.59, tilt: -0.07 },
+    { x: -0.19, tip: 0.5, tilt: -0.13 },
+  ];
+  for (const st of stalls) {
+    parts.push(roundCone(v(st.x * 0.9, 0.2, 0), v(st.x + st.tilt, st.tip, 0.05), 0.065, 0.056));
+  }
+  // Thumb stall.
+  parts.push(roundCone(v(0.15, 0.02, 0.01), v(0.29, 0.38, 0.06), 0.07, 0.056));
+  // Webbing: a thick latticed panel between thumb and index.
+  parts.push(ellipsoid(v(0.2, 0.42, 0.035), v(0.085, 0.15, 0.028)));
+  const pocket = ellipsoid(v(0.0, 0.2, 0.11), v(0.15, 0.2, 0.075));
+  const f: SDF = (x, y, z) => {
+    let d = 1e9;
+    for (const p of parts) d = smin(d, p(x, y, z), 0.04);
+    // Scoop out the pocket (smooth subtraction).
+    const s = pocket(x, y, z);
+    const h = Math.max(0.03 - Math.abs(-d - s), 0) / 0.03;
+    return Math.max(d, -s) + h * h * 0.03 * 0.25;
+  };
+  return rigidMesh('glove', f, v(-0.36, -0.2, -0.14), v(0.42, 0.74, 0.16), 0.014);
+}
+
+/** Leather: grain, a darker pocket and webbing, laces around the rim and between the fingers. */
+export function gloveMaterial(color: string): THREE.MeshPhysicalMaterial {
+  const m = new THREE.MeshPhysicalMaterial({ color: '#ffffff', roughness: 0.55, clearcoat: 0.35, clearcoatRoughness: 0.45 });
+  const uniforms = { uLeather: { value: new THREE.Color(color) } };
+  m.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, uniforms);
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vG;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvG = position;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vG;\nuniform vec3 uLeather;\nfloat gh(vec3 p){ return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }')
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        {
+          vec3 p = vG;
+          vec3 col = uLeather * mix(0.9, 1.04, gh(floor(p * 260.0)));
+          // Pocket and palm face a shade darker, broken in.
+          float pocket = smoothstep(0.02, 0.07, p.z) * smoothstep(0.24, 0.12, length((p.xy - vec2(0.0, 0.2)) / vec2(1.0, 1.3)));
+          col *= 1.0 - 0.18 * pocket;
+          // Webbing: a woven lattice between the thumb and index finger.
+          vec2 w = (p.xy - vec2(0.2, 0.42)) / vec2(0.085, 0.15);
+          if (dot(w, w) < 1.0 && abs(p.z - 0.035) < 0.03) {
+            float lat = step(0.55, fract(p.x * 55.0)) + step(0.55, fract(p.y * 55.0));
+            col = mix(uLeather * 0.62, uLeather * 0.8, clamp(lat, 0.0, 1.0));
+          }
+          // Laces: rawhide loops around the finger tips and down between the stalls.
+          float tip = smoothstep(0.012, 0.0, abs(length(p.xy - vec2(-0.03, 0.32)) - 0.31)) * step(0.44, p.y);
+          float lace = tip * step(0.5, fract(p.x * 30.0 + p.y * 30.0));
+          col = mix(col, uLeather * 0.55 + vec3(0.06, 0.04, 0.02), lace);
+          // Stitching along the back of the fingers.
+          float stitch = step(p.z, -0.035) * step(0.25, p.y) * step(0.8, fract(p.y * 60.0));
+          col = mix(col, vec3(0.86, 0.8, 0.66), stitch * 0.5);
+          diffuseColor.rgb = col;
+        }`,
+      );
+  };
+  m.customProgramCacheKey = () => 'glove';
+  return m;
+}
+
+/** A batting glove: team colour, a white wrist strap and a darker palm. */
+export function battingGloveMaterial(accent: string): THREE.MeshPhysicalMaterial {
+  const m = new THREE.MeshPhysicalMaterial({ color: '#ffffff', roughness: 0.6, sheen: 0.4, sheenRoughness: 0.6, sheenColor: new THREE.Color('#ffffff') });
+  const uniforms = { uAccent: { value: new THREE.Color(accent) } };
+  m.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, uniforms);
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vH;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvH = position;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vH;\nuniform vec3 uAccent;')
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        {
+          vec3 p = vH;
+          vec3 col = uAccent;
+          if (p.x > 0.03 && p.y < -0.05) col = vec3(0.92, 0.9, 0.86);
+          if (p.y > -0.06) col = vec3(0.95);
+          if (p.y > 0.0) col = uAccent * 0.8;
+          diffuseColor.rgb = col;
+        }`,
+      );
+  };
+  m.customProgramCacheKey = () => 'batglove';
+  return m;
+}
+
+/**
+ * A batting helmet in the head's own space (origin at the neck pivot, face toward +z): a
+ * rounded shell whose bottom edge rises over the ears, a single jaw flap on the side facing
+ * the pitcher (+X), and a short visor.
+ */
+export function helmetGeometry(): THREE.BufferGeometry {
+  const v = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
+  const shell = ellipsoid(v(0, 0.47, -0.03), v(0.43, 0.41, 0.47));
+  const flap = ellipsoid(v(0.355, 0.27, 0.03), v(0.07, 0.19, 0.17));
+  const jaw = roundCone(v(0.34, 0.2, 0.08), v(0.28, 0.13, 0.22), 0.05, 0.035);
+  const visor = ellipsoid(v(0, 0.425, 0.33), v(0.3, 0.028, 0.18));
+  const f: SDF = (x, y, z) => {
+    // The shell's lower edge: low at the back, rising over the ears to the brow.
+    const edge = 0.33 + 0.12 * z + 0.06 * Math.max(0, Math.abs(x) - 0.25);
+    let d = Math.max(shell(x, y, z), edge - y);
+    d = smin(d, flap(x, y, z), 0.04);
+    d = smin(d, jaw(x, y, z), 0.03);
+    d = smin(d, Math.max(visor(x, y, z), 0.2 - z), 0.02);
+    return d;
+  };
+  return rigidMesh('helmet', f, v(-0.48, 0.05, -0.54), v(0.48, 0.92, 0.54), 0.014);
+}
+
+/** Glossy helmet: team colour, a darker vent row on top and a lighter trim along the edge. */
+export function helmetMaterial(color: string): THREE.MeshPhysicalMaterial {
+  const m = new THREE.MeshPhysicalMaterial({ color: '#ffffff', roughness: 0.25, clearcoat: 1, clearcoatRoughness: 0.08 });
+  const uniforms = { uShell: { value: new THREE.Color(color) } };
+  m.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, uniforms);
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vHm;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvHm = position;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vHm;\nuniform vec3 uShell;')
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        {
+          vec3 p = vHm;
+          vec3 col = uShell;
+          // Vents: two rows of slots over the crown.
+          vec2 q = vec2(abs(p.x) - 0.12, p.z + 0.08);
+          if (p.y > 0.78 && abs(q.x) < 0.035 && abs(fract(q.y * 6.0) - 0.5) < 0.18 && abs(p.z + 0.08) < 0.3) col *= 0.25;
+          // A rubber trim around the bottom edge and the flap.
+          float edge = 0.33 + 0.12 * p.z + 0.06 * max(0.0, abs(p.x) - 0.25);
+          if (p.y < edge + 0.025 && p.x < 0.3) col = vec3(0.06);
+          diffuseColor.rgb = col;
+        }`,
+      );
+  };
+  m.customProgramCacheKey = () => 'helmet';
+  return m;
+}
+
 export interface HeadLook {
   skin: string;
   hair: string;
@@ -499,7 +727,7 @@ export function headMaterial(look: HeadLook): THREE.MeshPhysicalMaterial {
           col = mix(col, uHair * 0.9, brow);
           // Lips and the line between them.
           float lips = step(ax, 0.085) * step(0.15, p.y) * step(p.y, 0.215) * step(0.3, p.z) * (1.0 - stache * step(0.5, uBeard) * step(uBeard, 2.5) - stache * step(3.5, uBeard));
-          col = mix(col, uSkin * vec3(0.78, 0.55, 0.52), lips * 0.85);
+          col = mix(col, uSkin * vec3(0.86, 0.66, 0.64), lips * 0.55);
           col *= 1.0 - 0.6 * step(ax, 0.07) * smoothstep(0.007, 0.0, abs(p.y - 0.185)) * step(0.33, p.z);
           // Eye black on the cheekbones.
           float eb = uEyeBlack * step(0.07, ax) * step(ax, 0.2) * smoothstep(0.025, 0.0, abs(p.y - 0.335)) * step(0.24, p.z);
@@ -727,7 +955,7 @@ export function bodyMaterial(look: BodyLook, j: BindJoints): THREE.MeshPhysicalM
             region = vLimb.y < uSockStart ? 1.0 : 2.0;
             onLeg = true;
           } else {
-            region = p.y > uChestY + 1.82 ? 3.0 : (p.y < uPelvisY + 0.3 ? 1.0 : 0.0);
+            region = (p.y > uChestY + 1.82 && length(p.xz) < 0.24) ? 3.0 : (p.y < uPelvisY + 0.3 ? 1.0 : 0.0);
           }
           vec3 col = region < 0.5 ? uJersey : region < 1.5 ? uPants : region < 2.5 ? uAccent : uSkin;
           skinAmt = region > 2.5 ? 1.0 : 0.0;

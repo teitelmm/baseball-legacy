@@ -1,5 +1,22 @@
 import * as THREE from 'three';
-import { BONE_NAMES, bodyFor, bodyMaterial, clothShader, FACE, headGeometry, headMaterial, shoeGeometry, shoeMaterial, type BindJoints } from './bodyMesh';
+import {
+  battingGloveMaterial,
+  BONE_NAMES,
+  bodyFor,
+  bodyMaterial,
+  clothShader,
+  FACE,
+  gloveGeometry,
+  gloveMaterial,
+  handGeometry,
+  headGeometry,
+  helmetGeometry,
+  helmetMaterial,
+  headMaterial,
+  shoeGeometry,
+  shoeMaterial,
+  type BindJoints,
+} from './bodyMesh';
 
 /** [x, y, z] in the model's root space. The model faces +z; its right side is -x. */
 export type P3 = [number, number, number];
@@ -444,6 +461,7 @@ export class Humanoid {
   readonly head = new THREE.Group();
   private readonly blob: THREE.Mesh;
   private readonly headMesh: THREE.Mesh;
+  private helmet: THREE.Mesh | null = null;
   readonly bat: THREE.Group | null;
   /** The skinned body and its bones (BONE_NAMES order), driven from the solved pose. */
   private readonly bones: THREE.Bone[];
@@ -476,8 +494,6 @@ export class Humanoid {
     const skinDark = skinMaterial(shade(app.skin, 0.86));
     const cap = new THREE.MeshStandardMaterial({ map: capTexture(app.cap), roughness: 0.75 });
     const sleeve = new THREE.MeshStandardMaterial({ color: accent, roughness: 0.8 });
-    const glove = new THREE.MeshStandardMaterial({ color: app.gloveColor ?? '#7a4a21', roughness: 0.55 });
-    const gloveDark = new THREE.MeshStandardMaterial({ color: shade(app.gloveColor ?? '#7a4a21', 0.72), roughness: 0.6 });
     const dark = new THREE.MeshStandardMaterial({ color: '#141414', roughness: 0.6 });
     const metal = new THREE.MeshStandardMaterial({ color: '#b9bcc2', roughness: 0.35, metalness: 0.8 });
 
@@ -564,23 +580,19 @@ export class Humanoid {
     }
 
     if (opts.bat) {
-      // Batting helmet: glossy shell, short brim, ear flap on the side facing the pitcher.
-      const shell = new THREE.MeshPhysicalMaterial({ color: app.cap, roughness: 0.28, clearcoat: 1, clearcoatRoughness: 0.12 });
-      // Sits on top of the head, brow line clear, so the face shows under it.
-      const dome = new THREE.Mesh(new THREE.SphereGeometry(0.44, 28, 16, 0, Math.PI * 2, 0, Math.PI * 0.52), shell);
-      dome.scale.set(1, 0.92, 1.08);
-      dome.position.set(0, 2.4, -0.02);
-      this.chest.add(dome);
-      const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.04, 24, 1, false, -Math.PI / 2, Math.PI), shell);
-      brim.position.set(0, 2.44, 0.3);
-      brim.scale.z = 0.8;
-      brim.rotation.x = 0.1;
-      this.chest.add(brim);
-      const flap = new THREE.Mesh(new THREE.SphereGeometry(0.2, 14, 10, 0, Math.PI), shell);
-      flap.rotation.y = Math.PI / 2;
-      flap.scale.set(1, 1.05, 0.5);
-      flap.position.set(0.38, 2.2, 0.0);
-      this.chest.add(flap);
+      // Batting helmet: a sculpted shell with a jaw flap toward the pitcher and a visor.
+      const helmet = new THREE.Mesh(helmetGeometry(), helmetMaterial(app.cap));
+      helmet.castShadow = true;
+      helmet.position.y = 1.9;
+      // Below the neck line in chest space, so move it onto the head by hand (see below).
+      this.helmet = helmet;
+      if (app.logo) {
+        const logo = new THREE.Mesh(new THREE.PlaneGeometry(0.17, 0.17), new THREE.MeshStandardMaterial({ map: logoTexture(app.logo, accent === app.cap ? '#ffffff' : accent), transparent: true, roughness: 0.4 }));
+        logo.position.set(0, 2.52, 0.405);
+        logo.rotation.x = -0.4;
+        if (opts.mirrored) logo.scale.x = -1;
+        this.chest.add(logo);
+      }
     } else {
       const capTop = new THREE.Mesh(new THREE.SphereGeometry(0.41, 32, 14, 0, Math.PI * 2, 0, Math.PI / 2), cap);
       capTop.scale.set(1, 0.9, 1.05);
@@ -621,10 +633,11 @@ export class Humanoid {
 
     // Short, slightly flared jersey sleeves, riding on the upper arms.
     const sleevePts = [
-      [0.25, -0.06],
-      [0.245, 0.1],
-      [0.225, 0.32],
-      [0.215, 0.5],
+      [0.205, -0.02],
+      [0.222, 0.1],
+      [0.214, 0.3],
+      [0.204, 0.46],
+      [0.198, 0.5],
     ].map(([r, y]) => new THREE.Vector2(r * lw, y));
     for (const b of [this.bones[2], this.bones[3]]) {
       const tube = new THREE.Mesh(new THREE.LatheGeometry(sleevePts, 24), jerseyPlain);
@@ -659,47 +672,25 @@ export class Humanoid {
     this.feet = { R: makeShoe(), L: makeShoe() };
     this.root.add(this.feet.R, this.feet.L);
 
-    // Hands: a palm with fingers and a thumb; the glove hand gets a fielder's glove with
-    // finger stalls, a thumb and webbing. The hand group's +z is the body's forward.
+    // Hands: sculpted, gripping (a batter's, in batting gloves) or relaxed; the glove hand
+    // wears a fielder's glove. In the forearm's frame a bare hand's fingers point along -Y
+    // (the hand group is flipped) and the glove's along +Y.
+    const handMat = opts.bat ? battingGloveMaterial(accent) : skin;
+    const leather = gloveMaterial(app.gloveColor ?? '#7a4a21');
     const makeHand = (side: 'R' | 'L'): THREE.Group => {
       const g = new THREE.Group();
-      const inward = side === 'L' ? 1 : -1; // toward the body's centre, in the forearm's frame
       if (app.gloveHand === side) {
-        const palm = new THREE.Mesh(new THREE.SphereGeometry(0.3, 18, 14), glove);
-        palm.scale.set(0.95, 1.1, 0.5);
-        g.add(palm);
-        const pocket = new THREE.Mesh(new THREE.SphereGeometry(0.15, 14, 10), gloveDark);
-        pocket.scale.set(1, 1.3, 0.3);
-        pocket.position.set(inward * 0.02, 0.02, 0.14);
-        g.add(pocket);
-        for (let i = 0; i < 4; i++) {
-          const stall = new THREE.Mesh(new THREE.CapsuleGeometry(0.075, 0.2, 6, 12), glove);
-          const x = (i - 1.5) * 0.13;
-          stall.position.set(x, 0.36, 0.0);
-          stall.rotation.z = -x * 0.9;
-          g.add(stall);
-        }
-        const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.08, 0.2, 6, 12), glove);
-        thumb.position.set(inward * 0.3, 0.1, 0.02);
-        thumb.rotation.z = -inward * 1.0;
-        g.add(thumb);
-        const web = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.3, 0.035), gloveDark);
-        web.position.set(inward * 0.22, 0.27, 0.0);
-        web.rotation.z = -inward * 0.5;
-        g.add(web);
+        const m = new THREE.Mesh(gloveGeometry(), leather);
+        // Thumb toward the body's centre.
+        m.scale.x = side === 'L' ? 1 : -1;
+        m.castShadow = true;
+        g.add(m);
       } else {
-        const handMat = opts.bat ? new THREE.MeshStandardMaterial({ color: accent, roughness: 0.6 }) : skin;
-        const palm = new THREE.Mesh(new THREE.SphereGeometry(0.14, 14, 10), handMat);
-        palm.scale.set(0.5, 1, 0.85);
-        g.add(palm);
-        const fingers = new THREE.Mesh(new THREE.CapsuleGeometry(0.06, 0.14, 5, 10), handMat);
-        fingers.scale.set(0.9, 1, 1.6);
-        fingers.position.set(0, -0.17, 0.01);
-        g.add(fingers);
-        const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.038, 0.1, 4, 8), handMat);
-        thumb.position.set(0, -0.02, 0.12);
-        thumb.rotation.x = Math.PI / 2;
-        g.add(thumb);
+        const m = new THREE.Mesh(handGeometry(!!opts.bat || side === 'R'), handMat);
+        // Palm toward the body's centre, thumb forward.
+        m.scale.x = side === 'R' ? 1 : -1;
+        m.castShadow = true;
+        g.add(m);
       }
       return g;
     };
@@ -753,6 +744,10 @@ export class Humanoid {
     this.chest.add(this.head);
     this.headMesh.position.y -= NECK;
     this.head.add(this.headMesh);
+    if (this.helmet) {
+      this.helmet.position.y -= NECK;
+      this.head.add(this.helmet);
+    }
 
     // Only the big parts cast shadows; eyes, brows, buttons and the like aren't worth the cost.
     this.root.traverse((o) => {
