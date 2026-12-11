@@ -17,7 +17,9 @@ import { ProfileStore } from './core/storage';
 import { PlayerPreview } from './scene/preview';
 import { Effects } from './scene/effects';
 import { loadQuality, PostFX, type GraphicsQuality } from './scene/postfx';
-import { BATTER_STANCE, divePose, fielderReadyPose, pickupPose, reachPose, runPose, throwPose, transferPose } from './scene/animations';
+import { BATTER_OFFSET } from './scene/actors';
+import { BATTER_STANCE, batterSwingKeys, divePose, fielderReadyPose, pickupPose, reachPose, runPose, throwPose, transferPose } from './scene/animations';
+import { samplePose } from './scene/humanoid';
 import { SeasonHub } from './ui/seasonHub';
 import type { Game } from './sim/gameSim';
 import { pointsForGame } from './sim/season';
@@ -320,6 +322,7 @@ if (new URLSearchParams(location.search).has('test')) {
         pickup: () => pickupPose(),
         throw: () => throwPose(t),
         stance: () => BATTER_STANCE,
+        swing: () => samplePose(batterSwingKeys(BATTER_OFFSET, 2.6), t),
       };
       preview.debugPose = { pose: poses[name](), rotX: name === 'dive' ? 1.2 : 0, spin, dist, focus };
     },

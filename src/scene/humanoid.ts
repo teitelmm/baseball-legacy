@@ -8,6 +8,7 @@ import {
   FACE,
   gloveGeometry,
   gloveMaterial,
+  HAND_GRIP,
   handGeometry,
   headGeometry,
   helmetGeometry,
@@ -219,6 +220,9 @@ function blobTexture(): THREE.CanvasTexture {
 }
 
 const UP = new THREE.Vector3(0, 1, 0);
+/** Where the fists sit along the bat, from the knob: bottom hand against the knob, top hand touching it. */
+const BOTTOM_FIST = 0.18;
+const TOP_FIST = 0.41;
 const THIGH = 1.55;
 const SHIN = 1.5;
 const UPPER_ARM = 1.08;
@@ -376,7 +380,9 @@ function solveRig(pose: Pose, handR: THREE.Vector3, handL: THREE.Vector3, out: R
     const sign = side === 'R' ? -1 : 1;
     const arm = out.arm[side];
     arm.a.copy(side === 'R' ? SHOULDER_R : SHOULDER_L).applyMatrix4(out.chest);
-    const pole = new THREE.Vector3(sign * 1.6, 0.4, -1.2).applyMatrix4(out.chest);
+    // Elbows bend out and back; a batter's drop toward the ground instead, so the back elbow
+    // slots in front of the hip through the swing rather than poking out behind the body.
+    const pole = (pose.bat ? new THREE.Vector3(sign * 1.2, -1.4, -0.4) : new THREE.Vector3(sign * 1.6, 0.4, -1.2)).applyMatrix4(out.chest);
     solveTwoBone(arm.a, side === 'R' ? handR : handL, UPPER_ARM, FOREARM, pole, arm.mid, arm.end, arm.perp);
     const leg = out.leg[side];
     leg.a.copy(side === 'R' ? HIP_R : HIP_L).applyMatrix4(out.pelvis);
@@ -469,6 +475,8 @@ export class Humanoid {
   private readonly boneMats = BONE_NAMES.map(() => new THREE.Matrix4());
   private readonly feet: { R: THREE.Group; L: THREE.Group };
   private readonly hands: { R: THREE.Group; L: THREE.Group };
+  /** A batter's hands, turned so the handle runs through each fist. */
+  private readonly gripQ = { R: new THREE.Quaternion(), L: new THREE.Quaternion() };
   pose: Pose;
   private readonly gloveHand: 'L' | 'R' | null;
 
@@ -510,10 +518,17 @@ export class Humanoid {
     const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.09, 0.04), metal);
     buckle.position.set(0, 0.3, 0.505 * 0.64 * bw + 0.01);
     this.pelvis.add(buckle);
+    // Belt loops lie flat on the (elliptical) belt, facing out along its normal.
+    const loopGeo = new THREE.BoxGeometry(0.05, 0.14, 0.02);
     for (const a of [-0.8, 0.8, 2.3, -2.3]) {
-      const loop = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.14, 0.03), pants);
-      loop.position.set(Math.sin(a) * 0.515 * bw, 0.3, Math.cos(a) * 0.515 * 0.64 * bw);
-      loop.rotation.y = a;
+      const ex = 0.505 * bw;
+      const ez = 0.505 * 0.64 * bw;
+      const nx = Math.sin(a) / ex;
+      const nz = Math.cos(a) / ez;
+      const nl = Math.hypot(nx, nz);
+      const loop = new THREE.Mesh(loopGeo, pants);
+      loop.position.set(Math.sin(a) * ex + (nx / nl) * 0.008, 0.3, Math.cos(a) * ez + (nz / nl) * 0.008);
+      loop.rotation.y = Math.atan2(nx, nz);
       this.pelvis.add(loop);
     }
 
@@ -672,9 +687,9 @@ export class Humanoid {
     this.feet = { R: makeShoe(), L: makeShoe() };
     this.root.add(this.feet.R, this.feet.L);
 
-    // Hands: sculpted, gripping (a batter's, in batting gloves) or relaxed; the glove hand
-    // wears a fielder's glove. In the forearm's frame a bare hand's fingers point along -Y
-    // (the hand group is flipped) and the glove's along +Y.
+    // Hands: sculpted, round the bat handle (a batter's, in batting gloves), a loose fist (the
+    // throwing hand) or relaxed; the glove hand wears a fielder's glove. In the forearm's frame
+    // a bare hand's fingers point along -Y (the hand group is flipped) and the glove's along +Y.
     const handMat = opts.bat ? battingGloveMaterial(accent) : skin;
     const leather = gloveMaterial(app.gloveColor ?? '#7a4a21');
     const makeHand = (side: 'R' | 'L'): THREE.Group => {
@@ -686,7 +701,7 @@ export class Humanoid {
         m.castShadow = true;
         g.add(m);
       } else {
-        const m = new THREE.Mesh(handGeometry(!!opts.bat || side === 'R'), handMat);
+        const m = new THREE.Mesh(handGeometry(opts.bat ? 'bat' : side === 'R' ? 'fist' : 'relaxed'), handMat);
         // Palm toward the body's centre, thumb forward.
         m.scale.x = side === 'R' ? 1 : -1;
         m.castShadow = true;
@@ -701,10 +716,11 @@ export class Humanoid {
       this.bat = new THREE.Group();
       const wood = new THREE.MeshStandardMaterial({ color: app.batColor ?? '#d8b27a', roughness: 0.45 });
       const pts = [
-        new THREE.Vector2(0.07, 0),
-        new THREE.Vector2(0.06, 0.05),
-        new THREE.Vector2(0.045, 0.1),
-        new THREE.Vector2(0.05, 1.2),
+        new THREE.Vector2(0.066, 0),
+        new THREE.Vector2(0.058, 0.04),
+        new THREE.Vector2(0.036, 0.09),
+        new THREE.Vector2(0.038, 0.95),
+        new THREE.Vector2(0.05, 1.25),
         new THREE.Vector2(0.1, 2.0),
         new THREE.Vector2(0.11, 2.75),
         new THREE.Vector2(0.09, 2.82),
@@ -714,7 +730,7 @@ export class Humanoid {
       batMesh.castShadow = true;
       this.bat.add(batMesh);
       // Grip tape on the handle.
-      const tape = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.052, 0.8, 12), new THREE.MeshStandardMaterial({ color: '#1c1c1c', roughness: 0.95 }));
+      const tape = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.04, 0.8, 12), new THREE.MeshStandardMaterial({ color: '#1c1c1c', roughness: 0.95 }));
       tape.position.y = 0.55;
       this.bat.add(tape);
       this.root.add(this.bat);
@@ -792,19 +808,46 @@ export class Humanoid {
     this.pelvis.updateMatrix();
     this.chest.updateMatrix();
 
-    let handR = new THREE.Vector3(...pose.handR);
-    let handL = new THREE.Vector3(...pose.handL);
+    const handR = new THREE.Vector3(...pose.handR);
+    const handL = new THREE.Vector3(...pose.handL);
+    let grip: { d: THREE.Vector3; R: THREE.Vector3; L: THREE.Vector3 } | null = null;
     if (pose.bat && this.bat) {
       const h = new THREE.Vector3(...pose.bat.h);
       const d = batDirection(pose.bat);
       this.bat.position.copy(h);
       this.bat.quaternion.setFromUnitVectors(UP, d);
-      // Bottom hand (left for a righty) near the knob, top hand above it.
-      handL = h.clone().addScaledVector(d, 0.12);
-      handR = h.clone().addScaledVector(d, 0.36);
+      // Fists side by side on the handle, the bottom one (left for a righty) against the knob.
+      grip = { d, R: h.clone().addScaledVector(d, TOP_FIST), L: h.clone().addScaledVector(d, BOTTOM_FIST) };
+      handR.copy(grip.R);
+      handL.copy(grip.L);
     }
 
-    const rig = solveRig(pose, handR, handL, this.rig);
+    let rig = solveRig(pose, handR, handL, this.rig);
+    if (grip) {
+      // Turn each hand so the handle runs through its fist, thumb toward the barrel, with the
+      // fingers continuing the forearm as far as the wrist allows; then pull the wrists back so
+      // the fists, not the wrists, sit on the handle, and solve the arms again.
+      const basis = new THREE.Matrix4();
+      for (const side of ['R', 'L'] as const) {
+        const arm = rig.arm[side];
+        const f = new THREE.Vector3().subVectors(arm.end, arm.mid).normalize();
+        const hz = grip.d;
+        const hy = hz.clone().multiplyScalar(f.dot(hz)).sub(f);
+        if (hy.lengthSq() < 1e-4) hy.set(0, -1, 0).addScaledVector(hz, hz.y);
+        if (hy.lengthSq() < 1e-4) hy.set(1, 0, 0).addScaledVector(hz, -hz.x);
+        hy.normalize();
+        const hx = new THREE.Vector3().crossVectors(hy, hz);
+        this.gripQ[side].setFromRotationMatrix(basis.makeBasis(hx, hy, hz));
+        // The left hand's mesh is mirrored, so its palm (and the grip) is on its -X side.
+        const sx = side === 'R' ? 1 : -1;
+        (side === 'R' ? handR : handL)
+          .copy(grip[side])
+          .addScaledVector(hx, -sx * HAND_GRIP.x)
+          .addScaledVector(hy, -HAND_GRIP.y)
+          .addScaledVector(hz, -HAND_GRIP.z);
+      }
+      rig = solveRig(pose, handR, handL, this.rig);
+    }
     boneMatrices(rig, this.boneMats);
     this.bones.forEach((b, i) => {
       b.matrix.copy(this.boneMats[i]);
@@ -817,8 +860,12 @@ export class Humanoid {
       const fore = this.boneMats[side === 'R' ? 4 : 5];
       const hand = this.hands[side];
       hand.position.copy(rig.arm[side].end);
-      hand.quaternion.setFromRotationMatrix(fore);
-      if (this.gloveHand !== side) hand.quaternion.multiply(flipZ);
+      if (grip) {
+        hand.quaternion.copy(this.gripQ[side]);
+      } else {
+        hand.quaternion.setFromRotationMatrix(fore);
+        if (this.gloveHand !== side) hand.quaternion.multiply(flipZ);
+      }
 
       const end = rig.leg[side].end;
       const f = this.feet[side];

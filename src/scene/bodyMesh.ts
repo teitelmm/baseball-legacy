@@ -451,54 +451,81 @@ function rigidMesh(key: string, f: SDF, min: THREE.Vector3, max: THREE.Vector3, 
   return geo;
 }
 
+/** How a hand is held: wrapped round a bat handle, a loose fist, or relaxed and open. */
+export type HandShape = 'bat' | 'fist' | 'relaxed';
+
+/** Where a bat handle runs through a 'bat' hand (in the hand's own space, along Z). */
+export const HAND_GRIP = new THREE.Vector3(0.098, -0.285, 0);
+
 /**
- * A hand, origin at the wrist, fingers toward -Y, the palm facing +X and the thumb toward +Z.
- * `grip` curls the fingers into a fist (around a bat or a ball); otherwise they're relaxed.
+ * A hand at life size (about 7 in from wrist to fingertip), origin at the wrist, fingers
+ * toward -Y, the palm facing +X and the thumb toward +Z: a palm that widens to the knuckles,
+ * thenar and hypothenar pads, four jointed fingers and a thumb.
  */
-export function handGeometry(grip: boolean): THREE.BufferGeometry {
+export function handGeometry(shape: HandShape): THREE.BufferGeometry {
   const v = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
-  const parts: SDF[] = [
-    // Palm: flat and a little wider at the knuckles.
-    ellipsoid(v(-0.005, -0.13, 0.0), v(0.045, 0.1, 0.082)),
-    roundCone(v(0, -0.03, 0), v(0, -0.2, 0), 0.055, 0.05),
-    // Heel of the hand and the wrist.
-    roundCone(v(0, 0.04, 0), v(0, -0.06, 0.01), 0.05, 0.058),
+  // Palm: a rounded slab, narrower toward the wrist.
+  const palmSlab: SDF = (x, y, z) => {
+    const t = Math.min(1, Math.max(0, (y + 0.25) / 0.23));
+    const zs = 1 - 0.22 * t * t * (3 - 2 * t);
+    const qx = Math.abs(x) - 0.02;
+    const qy = Math.abs(y + 0.165) - 0.12;
+    const qz = Math.abs(z / zs) - 0.096;
+    const out = Math.hypot(Math.max(qx, 0), Math.max(qy, 0), Math.max(qz, 0));
+    return out + Math.min(Math.max(qx, qy, qz), 0) - 0.028;
+  };
+  const palm: SDF[] = [
+    palmSlab,
+    ellipsoid(v(0.03, -0.11, 0.06), v(0.035, 0.075, 0.05)), // thenar pad
+    ellipsoid(v(0.026, -0.16, -0.085), v(0.028, 0.1, 0.035)), // hypothenar pad
+    ellipsoid(v(0, 0.01, 0), v(0.058, 0.08, 0.088)), // wrist
   ];
-  // Fingers: index (front, near the thumb) to pinky (back); each in three segments.
+  // Fingers, index (toward the thumb) to pinky: knuckle, phalanx lengths, radii, and the
+  // relaxed hand's flexion at each joint and its spread.
   const fingers = [
-    { z: 0.058, len: 0.17 },
-    { z: 0.02, len: 0.185 },
-    { z: -0.02, len: 0.175 },
-    { z: -0.055, len: 0.14 },
+    { k: v(0, -0.29, 0.087), len: [0.112, 0.068, 0.058], r: [0.03, 0.028, 0.026, 0.023], flex: [0.2, 0.35, 0.2], spread: 0.1 },
+    { k: v(0, -0.3, 0.029), len: [0.122, 0.077, 0.062], r: [0.031, 0.029, 0.027, 0.024], flex: [0.28, 0.45, 0.25], spread: 0.03 },
+    { k: v(0, -0.292, -0.029), len: [0.115, 0.074, 0.06], r: [0.03, 0.028, 0.026, 0.023], flex: [0.36, 0.55, 0.3], spread: -0.05 },
+    { k: v(0, -0.27, -0.086), len: [0.09, 0.056, 0.052], r: [0.027, 0.025, 0.023, 0.02], flex: [0.45, 0.65, 0.35], spread: -0.14 },
   ];
+  // Joint flexion for a loose fist, and for fingers wrapped up and over a bat handle (which
+  // then runs through HAND_GRIP).
+  const FIST = [1.45, 1.7, 0.9];
+  const BAT = [1.05, 1.28, 1.0];
+  const segs: SDF[] = [];
   for (const fg of fingers) {
-    const k = v(0.0, -0.215, fg.z);
-    const r = 0.021;
-    if (grip) {
-      // Curl toward the palm (+X), wrapping around something about 0.05 ft across.
-      const a = v(0.035, -0.265, fg.z);
-      const b = v(0.085, -0.25, fg.z * 0.95);
-      const c = v(0.09, -0.19, fg.z * 0.9);
-      parts.push(roundCone(k, a, r * 1.05, r), roundCone(a, b, r, r * 0.95), roundCone(b, c, r * 0.95, r * 0.85));
-    } else {
-      // Relaxed: slightly bent.
-      const a = v(0.012, -0.215 - fg.len * 0.42, fg.z);
-      const b = v(0.035, -0.215 - fg.len * 0.75, fg.z * 0.97);
-      const c = v(0.06, -0.215 - fg.len * 0.95, fg.z * 0.94);
-      parts.push(roundCone(k, a, r * 1.05, r), roundCone(a, b, r, r * 0.93), roundCone(b, c, r * 0.93, r * 0.82));
-    }
+    // Bend at each joint toward the palm (+X), starting straight down (-Y).
+    const flex = shape === 'fist' ? FIST : shape === 'bat' ? BAT : fg.flex;
+    const spread = shape === 'relaxed' ? fg.spread : 0;
+    const pts = [fg.k.clone()];
+    let ang = -Math.PI / 2;
+    fg.len.forEach((len, i) => {
+      ang += flex[i];
+      pts.push(pts[i].clone().add(v(Math.cos(ang) * len, Math.sin(ang) * len, Math.sin(spread) * len)));
+    });
+    for (let i = 0; i < 3; i++) segs.push(roundCone(pts[i], pts[i + 1], fg.r[i], fg.r[i + 1]));
   }
-  // Thumb: from the heel of the hand, out toward +Z and around toward the palm.
-  const t0 = v(0.025, -0.07, 0.05);
-  const t1 = grip ? v(0.06, -0.13, 0.1) : v(0.045, -0.13, 0.11);
-  const t2 = grip ? v(0.1, -0.2, 0.07) : v(0.07, -0.19, 0.13);
-  parts.push(roundCone(t0, t1, 0.03, 0.025), roundCone(t1, t2, 0.025, 0.021));
+  // Thumb: from the base of the palm, round over the handle, across the fingers or relaxed.
+  const t0 = v(0.015, -0.05, 0.08);
+  const thumb = {
+    bat: [v(0.062, -0.16, 0.115), v(0.1, -0.215, 0.11), v(0.15, -0.245, 0.095)],
+    fist: [v(0.07, -0.15, 0.115), v(0.135, -0.2, 0.1), v(0.165, -0.25, 0.055)],
+    relaxed: [v(0.06, -0.14, 0.14), v(0.085, -0.21, 0.16), v(0.1, -0.265, 0.165)],
+  }[shape];
+  const tr = [0.034, 0.03, 0.027, 0.023];
+  const thumbSegs = [t0, ...thumb].slice(0, 3).map((p, i) => roundCone(p, thumb[i], tr[i], tr[i + 1]));
   const f: SDF = (x, y, z) => {
     let d = 1e9;
-    for (const p of parts) d = smin(d, p(x, y, z), 0.018);
-    return d;
+    for (const p of palm) d = smin(d, p(x, y, z), 0.03);
+    // Fingers stay separate from one another but blend into the palm.
+    let fd = 1e9;
+    for (const s of segs) fd = Math.min(fd, s(x, y, z));
+    d = smin(d, fd, 0.014);
+    let td = 1e9;
+    for (const s of thumbSegs) td = Math.min(td, s(x, y, z));
+    return smin(d, td, 0.025);
   };
-  return rigidMesh(`hand|${grip}`, f, v(-0.1, -0.42, -0.12), v(0.16, 0.12, 0.2), 0.008);
+  return rigidMesh(`hand|${shape}`, f, v(-0.085, -0.62, -0.17), v(0.215, 0.11, 0.22), 0.009);
 }
 
 /**
@@ -578,26 +605,35 @@ export function gloveMaterial(color: string): THREE.MeshPhysicalMaterial {
   return m;
 }
 
-/** A batting glove: team colour, a white wrist strap and a darker palm. */
+/** A batting glove: team colour, a light wrist strap, seams and a darker palm. */
 export function battingGloveMaterial(accent: string): THREE.MeshPhysicalMaterial {
   const m = new THREE.MeshPhysicalMaterial({ color: '#ffffff', roughness: 0.6, sheen: 0.4, sheenRoughness: 0.6, sheenColor: new THREE.Color('#ffffff') });
   const uniforms = { uAccent: { value: new THREE.Color(accent) } };
   m.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vH;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvH = position;');
+      .replace('#include <common>', '#include <common>\nvarying vec3 vH;\nvarying vec3 vHN;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvH = position;\nvHN = normal;');
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vH;\nuniform vec3 uAccent;')
+      .replace('#include <common>', '#include <common>\nvarying vec3 vH;\nvarying vec3 vHN;\nuniform vec3 uAccent;')
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
         {
           vec3 p = vH;
           vec3 col = uAccent;
-          if (p.x > 0.03 && p.y < -0.05) col = vec3(0.92, 0.9, 0.86);
-          if (p.y > -0.06) col = vec3(0.95);
-          if (p.y > 0.0) col = uAccent * 0.8;
+          // Palm leather, a darker worn shade, on the flat of the palm only (not the backs of
+          // curled fingers, which also sit on the palm side of a fist).
+          float palm = smoothstep(0.2, 0.6, normalize(vHN).x) * smoothstep(0.085, 0.06, p.x) * smoothstep(-0.06, -0.1, p.y);
+          col = mix(col, uAccent * 0.42 + vec3(0.04), palm);
+          // Seams across the knuckles and down the back of the hand.
+          float seam = smoothstep(0.007, 0.0, abs(p.y + 0.3)) * step(p.x, 0.0);
+          seam += smoothstep(0.005, 0.0, abs(p.z)) * step(p.x, -0.035) * step(-0.27, p.y) * step(p.y, -0.12);
+          col *= 1.0 - 0.3 * clamp(seam, 0.0, 1.0);
+          // Wrist strap: a light band with soft edges, then the darker cuff.
+          float strap = smoothstep(-0.13, -0.12, p.y) * smoothstep(-0.07, -0.08, p.y);
+          col = mix(col, vec3(0.86, 0.86, 0.84), strap);
+          col = mix(col, uAccent * 0.8, smoothstep(-0.08, -0.07, p.y));
           diffuseColor.rgb = col;
         }`,
       );
@@ -937,7 +973,16 @@ export function bodyMaterial(look: BodyLook, j: BindJoints): THREE.MeshPhysicalM
         varying vec3 vBody;
         varying vec2 vLimb;
         uniform vec3 uJersey, uPants, uAccent, uSkin;
-        uniform float uStripes, uChestY, uPelvisY, uSleeveEnd, uSockStart;`,
+        uniform float uStripes, uChestY, uPelvisY, uSleeveEnd, uSockStart;
+        // Pinstripe coverage (0..1), stripes spaced round a vertical axis through c; where
+        // they'd be finer than a pixel they fade to an even tint.
+        float pinstripe(vec3 p, vec2 c, float R) {
+          float s = atan(p.x - c.x, p.z - c.y) * R / 0.11;
+          float w = fwidth(s);
+          float d0 = abs(fract(s + 0.5) - 0.5);
+          float line = 1.0 - smoothstep(0.07 - w, 0.07 + w, d0);
+          return mix(line, 0.14, clamp(w * 2.5 - 0.5, 0.0, 1.0));
+        }`,
       )
       .replace(
         '#include <color_fragment>',
@@ -960,16 +1005,14 @@ export function bodyMaterial(look: BodyLook, j: BindJoints): THREE.MeshPhysicalM
           vec3 col = region < 0.5 ? uJersey : region < 1.5 ? uPants : region < 2.5 ? uAccent : uSkin;
           skinAmt = region > 2.5 ? 1.0 : 0.0;
           if (region < 1.5) {
-            // Pinstripes around the body, or around each leg below the hips.
-            bool leg = onLeg && p.y < uPelvisY - 0.15;
-            vec2 c = leg ? vec2(sign(p.x) * 0.34, 0.0) : vec2(0.0);
-            float R = leg ? 0.28 : 0.62;
-            float s = atan(p.x - c.x, p.z - c.y) * R / 0.11;
-            float w = fwidth(s);
-            float d0 = abs(fract(s + 0.5) - 0.5);
-            float line = 1.0 - smoothstep(0.07 - w, 0.07 + w, d0);
-            float far = clamp(w * 2.5 - 0.5, 0.0, 1.0);
-            col = mix(col, uAccent, mix(line, 0.14, far) * uStripes * 0.8);
+            // Pinstripes round the body, and round each leg below the hips: the two cross-fade
+            // (at matching spacing) so no seam runs across the thighs.
+            float stripe = pinstripe(p, vec2(0.0), 0.62);
+            if (onLeg) {
+              float legStripe = pinstripe(p, vec2(sign(p.x) * 0.34, 0.0), 0.33);
+              stripe = mix(legStripe, stripe, smoothstep(uPelvisY - 0.45, uPelvisY - 0.05, p.y));
+            }
+            col = mix(col, uAccent, stripe * uStripes * 0.8);
             if (region < 0.5 && p.z > 0.0 && p.y > uChestY + 0.1 && p.y < uChestY + 1.78) {
               // Button placket with piping down the front.
               float ax = abs(p.x);
