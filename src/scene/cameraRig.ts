@@ -4,7 +4,7 @@ import type { Handedness, Vec3 } from '../core/types';
 
 export type CameraMode = 'batting' | 'pitching' | 'follow' | 'custom';
 
-interface Shot {
+export interface Shot {
   pos: THREE.Vector3;
   look: THREE.Vector3;
   fov: number;
@@ -18,6 +18,9 @@ export class CameraRig {
   private blend = 1;
   private from: Shot | null = null;
   private followTarget = new THREE.Vector3();
+  /** Shake "trauma" (0..1): the offset is trauma², so small hits barely move it. */
+  private trauma = 0;
+  private shakeT = 0;
 
   constructor(aspect: number) {
     this.camera = new THREE.PerspectiveCamera(40, aspect, 0.1, 8000);
@@ -55,6 +58,16 @@ export class CameraRig {
     if (instant && shot) this.applyShot(shot);
   }
 
+  /** A hard cut to a new shot (broadcast-style: no blend). */
+  cut(shot: Shot): void {
+    this.setShot('custom', shot, true);
+  }
+
+  /** Bump the camera (bat contact, a ball off the wall); stacks up to 1. */
+  shake(amount: number): void {
+    this.trauma = Math.min(1, this.trauma + amount);
+  }
+
   /** True once a camera transition has finished. */
   get settled(): boolean {
     return this.blend >= 1;
@@ -67,6 +80,15 @@ export class CameraRig {
     this.look.copy(s.look);
     this.camera.fov = s.fov;
     this.camera.lookAt(this.look);
+    if (this.trauma > 0.001) {
+      // Smooth pseudo-noise, scaled down for long lenses so zoomed shots don't jump.
+      const k = this.trauma * this.trauma * Math.min(1, s.fov / 40);
+      const t = this.shakeT;
+      const n = (f: number, o: number) => Math.sin(t * f + o) * 0.6 + Math.sin(t * f * 2.3 + o * 1.7) * 0.4;
+      this.camera.rotateX(n(23, 0.3) * 0.022 * k);
+      this.camera.rotateY(n(19, 1.9) * 0.022 * k);
+      this.camera.rotateZ(n(17, 4.1) * 0.03 * k);
+    }
     this.camera.updateProjectionMatrix();
   }
 
@@ -81,6 +103,8 @@ export class CameraRig {
   }
 
   update(dt: number): void {
+    this.shakeT += dt;
+    this.trauma = Math.max(0, this.trauma - dt * 1.6);
     let shot = this.target;
     if (this.mode === 'follow') {
       const b = this.followTarget;

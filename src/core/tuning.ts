@@ -20,6 +20,8 @@ export const tuning = {
   pitchTail: true,
   /** Shifts your swing timing (ms) to compensate for input or display lag. Positive = your swings count earlier. */
   timingOffsetMs: 0,
+  /** Test hook: show replays even while the game is playing itself. */
+  forceReplays: false,
   userBatter: { contact: 70, power: 70, eye: 70 } as BattingRatings,
   userPitcher: { velocity: 70, control: 70, movement: 70 } as PitchingRatings,
 };

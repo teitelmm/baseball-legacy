@@ -1718,3 +1718,73 @@ body {
 .boxscore .points-note {
   margin: 8px 0 12px;
 }
+
+/* Replays: a broadcast bug, letterbox bars, and the in-game panels tucked away. */
+
+.replay-badge {
+  position: absolute;
+  top: calc(18px + var(--safe-top));
+  left: 50%;
+  transform: translate(-50%, -8px);
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 6px 16px;
+  border-radius: 6px;
+  background: linear-gradient(90deg, #b3261e, #d8432f);
+  color: #fff;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s, transform 0.2s;
+  z-index: 3;
+}
+
+.replay-badge b {
+  font-size: 20px;
+  letter-spacing: 0.18em;
+}
+
+.replay-badge span {
+  font-size: 13px;
+  opacity: 0.85;
+}
+
+.replay-badge.show {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+.hud::before,
+.hud::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 0;
+  background: #000;
+  transition: height 0.35s ease;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.hud::before {
+  top: 0;
+}
+
+.hud::after {
+  bottom: 0;
+}
+
+.hud.replaying::before,
+.hud.replaying::after {
+  height: 9vh;
+}
+
+.hud.replaying .panel,
+.hud.replaying .pitchmenu,
+.hud.replaying .meter,
+.hud.replaying .hint {
+  opacity: 0;
+  transition: opacity 0.2s;
+}

@@ -91,6 +91,8 @@ const BLEND_S = 0.16;
 
 /** Show a pose, easing in from the previous animation when it changes (no snapping). */
 function show(m: Mover, anim: string, target: Pose, t: number): void {
+  // A replay restarts the clock: don't hold a blend that "starts in the future".
+  if (m.changeAt !== undefined && t < m.changeAt) m.changeAt = t - BLEND_S;
   if (m.anim !== anim) {
     m.from = m.last ?? null;
     m.anim = anim;

@@ -22,8 +22,9 @@ import { BallView, GHOST_COUNT } from '../scene/ballView';
 import type { CameraRig } from '../scene/cameraRig';
 import { samplePose, type Appearance, type Keyframes } from '../scene/humanoid';
 import { ZoneOverlay } from '../scene/zoneOverlay';
+import type { Effects } from '../scene/effects';
 import type { Hud, PitchLogEntry } from '../ui/hud';
-import { LivePlay } from './livePlay';
+import { LivePlay, type LivePlayDeps } from './livePlay';
 
 export type Role = 'batting' | 'pitching';
 export type Phase = 'prePitch' | 'windup' | 'flight' | 'inPlay' | 'result';
@@ -57,6 +58,10 @@ export interface SessionDeps {
   clock: GameClock;
   hud: Hud;
   sfx: Sfx;
+  /** Particles, trails and celebrations. */
+  fx: Effects;
+  /** The crowd's mood. */
+  crowd: { excite: (level: number, seconds: number) => void };
 }
 
 const PRE_PITCH_MS = 1300;
@@ -145,6 +150,8 @@ export class AtBatSession {
   private readonly clock: GameClock;
   private readonly hud: Hud;
   private readonly sfx: Sfx;
+  private readonly fx: Effects;
+  private readonly crowd: SessionDeps['crowd'];
   /** Test hook: automatically swing (batting) or pitch (pitching). */
   auto = false;
   /** Test hook: how late (ms) the automatic swing is. */
@@ -162,6 +169,8 @@ export class AtBatSession {
     this.clock = deps.clock;
     this.hud = deps.hud;
     this.sfx = deps.sfx;
+    this.fx = deps.fx;
+    this.crowd = deps.crowd;
     this.difficulty = host.difficulty;
     this.rng = host.rng;
 
@@ -451,7 +460,12 @@ export class AtBatSession {
       sfx: this.sfx,
       nameOf: (id) => this.host.nameOf(id),
       groundCam: this.isUserBatting() ? { bats: this.batter.bats } : undefined,
+      fx: this.fx,
+      crowd: this.crowd,
+      contactQuality: quality,
+      rewind: this.replayRewind(now),
     });
+    play.replays = !this.auto || tuning.forceReplays;
     this.inPlay = { play, exitVeloMph: ev, contactAt: now };
     this.phase = 'inPlay';
     this.phaseAt = now;
@@ -561,7 +575,7 @@ export class AtBatSession {
   // Frame update
 
   update(now: number, dt: number): void {
-    this.zone.setZoneVisible(tuning.showZone);
+    this.zone.setZoneVisible(tuning.showZone && this.phase !== 'inPlay');
     const guide = this.isUserBatting() && pitchGuideOn(this.difficulty);
     this.ball.showTrail = tuning.showTrail;
     this.ball.boost = this.isUserBatting() && this.phase !== 'inPlay' ? 1.45 : 1;
@@ -731,6 +745,8 @@ export class AtBatSession {
     if (now >= p.catchAt && !p.caught) {
       p.caught = true;
       this.sfx.mittPop(p.traj.spec.speedMph);
+      // A little puff of dust off the leather.
+      this.fx.dustAt(positionAt(p.traj, (p.catchAt - p.releaseAt) / 1000), 0.3, 'chalk');
     }
 
     if (now >= p.callAt) {
@@ -763,7 +779,7 @@ export class AtBatSession {
 
   private updateInPlay(now: number, dt: number): void {
     const ip = this.inPlay!;
-    if (now - ip.contactAt < 0.5) this.animateSwing(now);
+    if (now - ip.contactAt < 500) this.animateSwing(now);
     ip.play.update(dt);
     if (ip.play.done) {
       const o = ip.play.outcome!;
@@ -777,6 +793,41 @@ export class AtBatSession {
       if (o.kind === 'play' && o.batterResult === 'homeRun') this.sfx.crowd(1, 4);
       this.finishPitch(now, ev, call);
     }
+  }
+
+  /**
+   * For the replay of a ball in play: puts the pitcher, catcher and batter back through
+   * the pitch and the swing, `t` seconds from contact, and returns where the pitch was.
+   */
+  private replayRewind(contactAt: number): LivePlayDeps['rewind'] {
+    const p = this.pitch;
+    const s = p?.swing;
+    if (!p || !s) return undefined;
+    const lead = Math.min(1.1, (contactAt - p.windupAt) / 1000);
+    const bases = [...this.host.state().bases];
+    return {
+      lead,
+      begin: () => {
+        this.actors.resetDefense();
+        this.actors.setBaseRunners(bases);
+        this.actors.batter.root.visible = true;
+      },
+      at: (t) => {
+        const at = contactAt + t * 1000;
+        if (at >= s.at) this.actors.batter.apply(samplePose(s.keys, (at - s.at) / 1000));
+        else this.actors.batter.apply(samplePose(batterLoadKeys(), Math.min(1, (at - p.windupAt) / (p.releaseAt - p.windupAt))));
+        if (t >= 0) return null;
+        this.actors.pitcher.apply(samplePose(pitcherKeys(), (at - p.windupAt) / 1000));
+        this.actors.catcher.apply(catcherPose(this.mittLocal(p.target, p.target.y)));
+        if (at < p.releaseAt) {
+          const pm = this.actors.pitcher;
+          const hand = pm.handPosition('R');
+          pm.root.updateMatrixWorld();
+          return hand.applyMatrix4(pm.root.matrixWorld);
+        }
+        return positionAt(p.traj, (at - p.releaseAt) / 1000);
+      },
+    };
   }
 
   private mittLocal(loc: PlateLoc, y: number): [number, number, number] {

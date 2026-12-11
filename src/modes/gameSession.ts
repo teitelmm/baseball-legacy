@@ -285,7 +285,7 @@ export class GameSession {
       ball.setCamera(deps.cam.camera);
       const play = new LivePlay(
         m.setup,
-        { scene: deps.scene, actors, ball, cam: deps.cam, input: deps.input, hud: deps.hud, sfx: deps.sfx, nameOf: (id) => this.nameOf(id) },
+        { scene: deps.scene, actors, ball, cam: deps.cam, input: deps.input, hud: deps.hud, sfx: deps.sfx, fx: deps.fx, crowd: deps.crowd, nameOf: (id) => this.nameOf(id) },
         g.userFieldPosition(),
       );
       play.autoField = this.auto;

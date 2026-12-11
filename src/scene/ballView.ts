@@ -71,7 +71,9 @@ export class BallView {
     this.mesh.position.set(p.x, p.y, p.z);
     if (this.camera) {
       const d = this.camera.position.distanceTo(this.mesh.position);
-      this.mesh.scale.setScalar(Math.max(this.boost, d / 55));
+      // Keep a minimum size on screen; a zoomed-in lens doesn't need the help.
+      const zoom = this.camera instanceof THREE.PerspectiveCamera ? Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) / Math.tan(THREE.MathUtils.degToRad(20)) : 1;
+      this.mesh.scale.setScalar(Math.max(this.boost, (d / 55) * Math.min(1, zoom)));
     }
     this.mesh.rotation.x = spinAngle;
     this.shadow.visible = p.y < 150;

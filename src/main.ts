@@ -15,6 +15,7 @@ import { PauseMenu } from './ui/menu';
 import { Home } from './ui/home';
 import { ProfileStore } from './core/storage';
 import { PlayerPreview } from './scene/preview';
+import { Effects } from './scene/effects';
 import { loadQuality, PostFX, type GraphicsQuality } from './scene/postfx';
 import { divePose, fielderReadyPose, pickupPose, reachPose, runPose, throwPose, transferPose } from './scene/animations';
 import { SeasonHub } from './ui/seasonHub';
@@ -66,7 +67,8 @@ const input = new Input(canvas);
 const sfx = new Sfx();
 const hud = new Hud(uiRoot);
 
-const deps: SessionDeps = { scene, cam, input, clock, hud, sfx };
+const fx = new Effects(scene);
+const deps: SessionDeps = { scene, cam, input, clock, hud, sfx, fx, crowd: { excite: (l, s) => stadium.excite(l, s) } };
 
 type Current = { kind: 'practice'; session: AtBatSession; opts: PracticeOptions } | { kind: 'game'; session: GameSession; opts: GameSetupOptions };
 let current: Current | null = null;
@@ -233,6 +235,8 @@ function frame(): void {
   if (current) current.session.update(clock.now(), dt);
   else menuCamera(real, dt);
   stadium.followShadows(cam.camera);
+  stadium.update(dt);
+  fx.update(dt, cam.camera, renderer.domElement.clientHeight || window.innerHeight);
   post.render();
   if (!post.graded) {
     renderer.autoClear = false;
@@ -272,6 +276,9 @@ if (new URLSearchParams(location.search).has('test')) {
     setPlateLoc: (x: number, y: number) => input.setPlateLoc({ x, y }, cam.camera),
     quit: quitToMenu,
     season: () => hub.state,
+    forceReplays: (v: boolean) => {
+      tuning.forceReplays = v;
+    },
     /** Point the camera somewhere (for screenshots of the park). */
     camShot: (px: number, py: number, pz: number, lx: number, ly: number, lz: number, fov = 50) =>
       cam.setShot('custom', { pos: new THREE.Vector3(px, py, pz), look: new THREE.Vector3(lx, ly, lz), fov }, true),

@@ -506,7 +506,7 @@ function wallAndStands(bounds: Array<[number, number]>, maxAniso: number): THREE
   standGeo.computeVertexNormals();
   const stands = new THREE.Mesh(
     standGeo,
-    new THREE.MeshStandardMaterial({ map: crowdTexture(maxAniso), roughness: 1, side: THREE.DoubleSide }),
+    crowdMaterial(crowdTexture(maxAniso)),
   );
   g.add(stands);
 
@@ -524,6 +524,38 @@ function wallAndStands(bounds: Array<[number, number]>, maxAniso: number): THREE
  * Second deck around the infield and down the lines: it overhangs the back of the lower
  * bowl, has a team-color facade along its front, and a roof canopy over the top.
  */
+/** Shared by every crowd surface: time and how worked up the fans are (0 calm .. 1 bedlam). */
+const crowdUniforms = { uTime: { value: 0 }, uExcite: { value: 0.12 } };
+
+/**
+ * Fans that move: each seat column bobs on its own rhythm (a little when calm, jumping
+ * up and down on a big moment) by sliding the crowd texture within its seat row.
+ */
+function crowdMaterial(map: THREE.Texture): THREE.MeshStandardMaterial {
+  const m = new THREE.MeshStandardMaterial({ map, roughness: 1, side: THREE.DoubleSide });
+  m.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, crowdUniforms);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uTime;\nuniform float uExcite;')
+      .replace(
+        '#include <map_fragment>',
+        `{
+          // 146 seats across a tile (2048px / 14px); 39 rows down (1024px / 26px).
+          vec2 uv = vMapUv;
+          float col = floor(uv.x * 146.0);
+          float h = fract(sin(col * 12.9898 + floor(uv.y * 39.0) * 78.233) * 43758.5453);
+          float bob = sin(uTime * (3.0 + h * 5.0) + h * 6.2831);
+          float jump = max(0.0, bob) * uExcite;
+          uv.y -= jump * (0.55 / 39.0);
+          vec4 sampledDiffuseColor = texture2D(map, uv);
+          diffuseColor *= sampledDiffuseColor;
+        }`,
+      );
+  };
+  m.customProgramCacheKey = () => 'crowd';
+  return m;
+}
+
 function upperDeck(bounds: Array<[number, number]>, normals: Array<[number, number]>, crowd: THREE.Material, maxAniso: number): THREE.Group {
   const g = new THREE.Group();
   const deck = { pos: [] as number[], uv: [] as number[] };
@@ -870,10 +902,28 @@ export function buildStadium(renderer: THREE.WebGLRenderer, scene: THREE.Scene):
   return {
     group: g,
     followShadows: (camera: THREE.Camera) => followShadows(sun, camera),
+    update: (dt: number) => {
+      crowdUniforms.uTime.value += dt;
+      // Excitement eases back down to a murmur.
+      const calm = 0.12;
+      const u = crowdUniforms.uExcite;
+      if (crowdTarget.until < crowdUniforms.uTime.value) crowdTarget.level = calm;
+      u.value += (crowdTarget.level - u.value) * Math.min(1, dt * (crowdTarget.level > u.value ? 6 : 1.2));
+    },
+    excite: (level: number, seconds: number) => {
+      crowdTarget.level = Math.max(crowdTarget.until > crowdUniforms.uTime.value ? crowdTarget.level : 0, level);
+      crowdTarget.until = crowdUniforms.uTime.value + seconds;
+    },
   };
 }
 
+const crowdTarget = { level: 0.12, until: 0 };
+
 export interface Stadium {
+  /** Advance the crowd animation. */
+  update: (dt: number) => void;
+  /** Get the crowd up (0..1) for a few seconds. */
+  excite: (level: number, seconds: number) => void;
   group: THREE.Group;
   /** Keep the sun's shadows centered on what the camera is looking at. */
   followShadows: (camera: THREE.Camera) => void;

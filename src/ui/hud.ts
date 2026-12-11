@@ -68,6 +68,7 @@ export class Hud {
   private timingEl: HTMLElement;
   private timingTick: HTMLElement;
   private timingZones: HTMLElement;
+  private replayEl: HTMLElement;
 
   constructor(parent: HTMLElement) {
     this.root = el('div', 'hud', parent);
@@ -99,6 +100,8 @@ export class Hud {
     this.meterPower = el('div', 'meter-power', track);
     el('div', 'meter-label', this.meterEl).textContent = 'POWER';
     this.hintEl = el('div', 'hint', this.root);
+    this.replayEl = el('div', 'replay-badge', this.root);
+    this.replayEl.innerHTML = '<b>REPLAY</b><span>Space / click to skip</span>';
     this.hide();
   }
 
@@ -215,6 +218,12 @@ export class Hud {
     const band = (half: number, cls: string) => `<i class="${cls}" style="left:${pct(-half)}%;width:${pct(half) - pct(-half)}%"></i>`;
     this.timingZones.innerHTML = band(w.whiff, 'z-whiff') + band(w.ok, 'z-ok') + band(w.good, 'z-good') + band(w.perfect, 'z-perfect');
     this.timingTick.style.left = `${Math.min(100, Math.max(0, pct(dtMs)))}%`;
+  }
+
+  /** The broadcast "REPLAY" bug and letterbox bars while a replay plays. */
+  replay(on: boolean): void {
+    this.replayEl.classList.toggle('show', on);
+    this.root.classList.toggle('replaying', on);
   }
 
   /** Short call-out during a play ("Out at first", "Scores!"). */
