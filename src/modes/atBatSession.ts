@@ -16,7 +16,19 @@ import { maxVelocity, movementScale, PITCH_TYPES } from '../sim/pitchTypes';
 import type { PlaySetup } from '../sim/playSim';
 import { evaluateSwing, pciSize, timingWindows, type SwingParams, type SwingResult } from '../sim/swing';
 import { isStrike } from '../sim/zone';
-import { BATTER_STANCE, batterLoadKeys, batterSwingKeys, batterWaggle, catcherPose, pitcherKeys, SWING_DURATION, WINDUP_DURATION } from '../scene/animations';
+import {
+  BATTER_STANCE,
+  batterLoadKeys,
+  batterSwingKeys,
+  batterWaggle,
+  catcherPose,
+  fistPumpPose,
+  pitcherCatchPose,
+  pitcherKeys,
+  SWING_DURATION,
+  throwPose,
+  WINDUP_DURATION,
+} from '../scene/animations';
 import { BATTER_OFFSET, CATCHER_ROOT_Z, FieldActors } from '../scene/actors';
 import { BallView, GHOST_COUNT } from '../scene/ballView';
 import type { CameraRig } from '../scene/cameraRig';
@@ -144,6 +156,8 @@ export class AtBatSession {
   private pendingPaEnd = false;
   private unsubs: Array<() => void> = [];
   private lastEvent = '';
+  /** The pitch just ended in a strikeout by you (the pitcher celebrates). */
+  private strikeout = false;
   private readonly scene: THREE.Scene;
   private readonly cam: CameraRig;
   private readonly input: Input;
@@ -175,6 +189,7 @@ export class AtBatSession {
     this.rng = host.rng;
 
     this.actors = new FieldActors(this.scene, host.offense(), host.defense());
+    this.actors.onDust = (p, power, dir) => this.fx.dustAt(p, power, undefined, dir);
     this.ball = new BallView(this.scene);
     this.ball.setCamera(this.cam.camera);
     this.zone = new ZoneOverlay(this.scene);
@@ -290,6 +305,7 @@ export class AtBatSession {
     this.ball.clearTrail();
     this.loadMatchup();
     this.actors.resetDefense();
+    this.actors.resetBatter();
     this.actors.batter.apply(BATTER_STANCE);
     this.actors.setBaseRunners(this.host.state().bases);
     this.syncPciSize();
@@ -484,6 +500,10 @@ export class AtBatSession {
     this.pendingPaEnd = !!out.pa;
     this.phase = 'result';
     this.phaseAt = now;
+    // The plate umpire's call (strike three gets the punch-out).
+    const k = out.description.startsWith('Strike three') || /strikes out/.test(out.description);
+    if (ev.type === 'calledStrike' || (ev.type === 'swingingStrike' && k)) this.actors.umpireCall(k ? 'strikeout' : 'strike', now);
+    this.strikeout = k && !this.isUserBatting();
     this.refreshHud();
     this.showResultFeedback(ev, out.description, out.runsScored, out.inningOver);
   }
@@ -638,12 +658,16 @@ export class AtBatSession {
       case 'result': {
         const hold = this.inPlay ? IN_PLAY_RESULT_MS : RESULT_MS;
         if (this.inPlay) this.inPlay.play.update(dt);
-        else this.animateSwing(now);
+        else {
+          this.animateSwing(now);
+          this.returnThrow(now);
+        }
         if (now - this.phaseAt > hold) this.endResult(now);
         break;
       }
     }
 
+    this.actors.updateUmpire(now);
     // Fielders settle into their ready crouch as the pitcher delivers.
     if (!this.inPlay) this.actors.idle(now, this.phase === 'windup' || this.phase === 'flight', dt);
     this.cam.update(dt);
@@ -765,6 +789,30 @@ export class AtBatSession {
       }
       this.finishPitch(now, ev, call);
     }
+  }
+
+  /**
+   * After a pitch the catcher keeps: he pops up and throws it back to the pitcher, who
+   * gloves it (or pumps his fist after a strikeout).
+   */
+  private returnThrow(now: number): void {
+    const p = this.pitch;
+    if (!p || !p.caught || this.inPlay) return;
+    const t0 = this.phaseAt + 380;
+    const t1 = t0 + 620;
+    const catcher = this.actors.catcher;
+    const pitcher = this.actors.pitcher;
+    if (now > t0 - 260 && now < t1 + 150) catcher.apply(throwPose((now - (t0 - 260)) / 620));
+    if (this.strikeout && now > this.phaseAt + 150) pitcher.apply(fistPumpPose((now - this.phaseAt - 150) / 1000));
+    else if (now > t1 - 200) pitcher.apply(pitcherCatchPose());
+    // The ball: in the mitt, then arcing back out to the mound.
+    const from = positionAt(p.traj, (p.catchAt - p.releaseAt) / 1000);
+    if (now < t0) return;
+    pitcher.root.updateMatrixWorld();
+    const glove = pitcher.handPosition('L').applyMatrix4(pitcher.root.matrixWorld);
+    const k = Math.min(1, (now - t0) / (t1 - t0));
+    const arc = Math.sin(Math.PI * k) * 4;
+    this.ball.set({ x: from.x + (glove.x - from.x) * k, y: from.y + (glove.y - from.y) * k + arc, z: from.z + (glove.z - from.z) * k }, k * 30);
   }
 
   /** Returns true if a swing animation is playing. */

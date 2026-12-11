@@ -1,5 +1,5 @@
 import { SWING_TIME_MS } from '../core/constants';
-import { lerpPose, type Keyframes, type Pose } from './humanoid';
+import { lerpPose, samplePose, type Keyframes, type Pose } from './humanoid';
 
 // All poses are in the model's root space: it faces +z and its right side is -x.
 // Batter: the plate is +z, the pitcher +x (mirrored for lefties).
@@ -453,3 +453,101 @@ export const LEADOFF_POSE: Pose = {
   footR: [-1.2, 0.2, 0],
   footL: [1.2, 0.2, 0],
 };
+
+// ---------------------------------------------------------------------------
+// Runners, umpire, celebrations
+
+/** Feet-first slide: hips low, lead leg out straight at the bag, trail leg tucked, leaning back. */
+export function slidePose(): Pose {
+  return {
+    pelvis: [0, 1.15, -0.5],
+    pelvisRot: [-0.55, 0, 0],
+    chestRot: [-0.35, 0, 0],
+    footL: [0.3, 0.25, 2.55],
+    footR: [-0.35, 0.3, 1.2],
+    handR: [-1.1, 3.6, -0.4],
+    handL: [1.1, 3.9, -0.2],
+    headRot: [0.5, 0, 0],
+  };
+}
+
+/** Standing up, hands on hips: a runner who's been thrown out, or a jog to a stop. */
+export const STAND_POSE: Pose = {
+  pelvis: [0, 3.05, 0],
+  pelvisRot: [0.03, 0, 0],
+  chestRot: [0.05, 0, 0],
+  handR: [-0.82, 3.25, 0.05],
+  handL: [0.82, 3.25, 0.05],
+  footR: [-0.5, 0.2, 0],
+  footL: [0.5, 0.2, 0.15],
+};
+
+export type UmpireCall = 'strike' | 'strikeout' | 'safe' | 'out';
+
+const UMP_UP: Pose = { ...UMPIRE_POSE, pelvis: [0, 3.0, 0], pelvisRot: [0.05, 0, 0], chestRot: [0.1, 0, 0] };
+
+/** The plate umpire's calls, `t` seconds in. Ends back in his crouch at about 1.4 s. */
+export function umpireCallPose(kind: UmpireCall, t: number): Pose {
+  const keys: Keyframes = (() => {
+    switch (kind) {
+      case 'strike':
+        // Stand, bring the right fist up, hammer it down.
+        return [
+          [0, UMPIRE_POSE],
+          [0.22, { ...UMP_UP, handR: [-0.9, 4.6, 0.6] }],
+          [0.42, { ...UMP_UP, handR: [-1.1, 5.4, 0.9] }],
+          [0.55, { ...UMP_UP, handR: [-0.9, 4.7, 1.2] }],
+          [1.0, { ...UMP_UP, handR: [-0.9, 4.7, 1.2] }],
+          [1.4, UMPIRE_POSE],
+        ];
+      case 'strikeout':
+        // The punch-out: turn to the right, step, and throw the fist out sideways.
+        return [
+          [0, UMPIRE_POSE],
+          [0.25, { ...UMP_UP, pelvisRot: [0.05, -0.5, 0], chestRot: [0.1, -0.4, 0], handR: [-0.6, 4.4, 0.8] }],
+          [0.5, { ...UMP_UP, pelvis: [-0.3, 2.85, 0], pelvisRot: [0.1, -0.95, 0], chestRot: [0.2, -0.6, 0.1], footR: [-1.6, 0.2, -0.2], handR: [-2.3, 4.7, 0.6], handL: [0.9, 4.2, 0.6] }],
+          [1.1, { ...UMP_UP, pelvis: [-0.3, 2.85, 0], pelvisRot: [0.1, -0.95, 0], chestRot: [0.2, -0.6, 0.1], footR: [-1.6, 0.2, -0.2], handR: [-2.3, 4.7, 0.6], handL: [0.9, 4.2, 0.6] }],
+          [1.5, UMPIRE_POSE],
+        ];
+      case 'safe':
+        // Arms out wide, palms down.
+        return [
+          [0, UMPIRE_POSE],
+          [0.2, { ...UMP_UP, handR: [-0.4, 4.4, 1.2], handL: [0.4, 4.4, 1.2] }],
+          [0.45, { ...UMP_UP, handR: [-2.4, 4.5, 0.5], handL: [2.4, 4.5, 0.5] }],
+          [1.1, { ...UMP_UP, handR: [-2.4, 4.5, 0.5], handL: [2.4, 4.5, 0.5] }],
+          [1.4, UMPIRE_POSE],
+        ];
+      case 'out':
+        return [
+          [0, UMPIRE_POSE],
+          [0.3, { ...UMP_UP, handR: [-0.9, 5.4, 0.6] }],
+          [0.5, { ...UMP_UP, handR: [-1.0, 5.0, 1.1] }],
+          [1.1, { ...UMP_UP, handR: [-1.0, 5.0, 1.1] }],
+          [1.4, UMPIRE_POSE],
+        ];
+    }
+  })();
+  return samplePose(keys, t);
+}
+
+/** A pitcher's fist pump after a strikeout. */
+export function fistPumpPose(t: number): Pose {
+  const set = pitcherSetPose();
+  const pump: Pose = { ...set, pelvis: [0, 2.9, 0.2], chestRot: [0.25, -0.3, 0], handR: [-0.7, 3.6, 0.9], headRot: [0.3, 0, 0] };
+  return samplePose(
+    [
+      [0, set],
+      [0.25, { ...pump, handR: [-0.8, 4.9, 0.6] }],
+      [0.5, pump],
+      [1.2, pump],
+      [1.6, set],
+    ],
+    t,
+  );
+}
+
+/** The pitcher reaching for the catcher's return throw (glove hand, his left). */
+export function pitcherCatchPose(): Pose {
+  return reachPose(pitcherSetPose(), [0.55, 4.6, 1.5]);
+}

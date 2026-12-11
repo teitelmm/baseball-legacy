@@ -133,6 +133,20 @@ Fielding is realistic rather than automatic:
 **After you hit it**, the camera stays down at field level beside home plate for about three seconds,
 following the ball off the bat, then rises to the wide view for the rest of the play.
 
+**Broadcast presentation.** A camera director cuts between angles during a play the way a TV broadcast does:
+field level off the bat, the high home camera, a close shot of an outfielder making the catch, a camera on
+the base for long throws and plays at the plate, and a wall camera and a fireworks shot for home runs.
+Contact rocks the camera (harder on a barrel, with a split-second hit-stop), throws up sparks, and the
+ball leaves a trail. Home runs, diving catches, double plays, plays at the plate and triples get a
+**slow-motion replay** from the center-field camera (Space or click skips it).
+
+**Living ballpark.** Dust kicks up where the ball bounces, where fielders dive and runners slide, and
+where outs are made; home runs bring fireworks and a storm of camera flashes; the crowd bobs in their
+seats and jumps to their feet on big moments. The batter drops (or flips) his bat and runs to first in
+his own body, runners slide into close plays, the plate umpire calls strikes (and punches out strike
+three) and signals plays at the plate, and the catcher throws the ball back to the pitcher, who pumps
+his fist after a strikeout.
+
 **Fielding (outfield)**
 - **W A S D** or **arrow keys** — run (relative to the camera); the yellow ring shows where the ball will land
 - The catch is automatic when you get to the ball

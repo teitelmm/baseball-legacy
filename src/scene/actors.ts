@@ -3,11 +3,16 @@ import { CATCHER_Z, MOUND_HEIGHT, RUBBER_Z } from '../core/constants';
 import type { FieldPosition, Handedness, TeamColors } from '../core/types';
 import { FIELD_POSITIONS } from '../core/types';
 import { BASES, FIELD_SPOTS, type XZ } from '../sim/field';
-import type { PlaySim } from '../sim/playSim';
+import { basePos, type PlaySim } from '../sim/playSim';
+import type { Vec3 } from '../core/types';
 import {
   BATTER_STANCE,
   catcherPose,
   divePose,
+  slidePose,
+  STAND_POSE,
+  umpireCallPose,
+  type UmpireCall,
   fielderReadyPose,
   LEADOFF_POSE,
   pickupPose,
@@ -84,6 +89,8 @@ interface Mover {
   from?: Pose | null;
   last?: Pose | null;
   changeAt?: number;
+  /** Sliding into a base until this sim time. */
+  slideUntil?: number;
 }
 
 /** Seconds to blend from one animation into the next. */
@@ -122,6 +129,20 @@ export class FieldActors {
   private batterBats: Handedness = 'R';
   private pitcherKey = 'R|';
   private pitcherThrows: Handedness = 'R';
+  /** Dust kicked up by a slide (set by the session that owns the effects). */
+  onDust: ((p: Vec3, power: number, dir: { x: number; z: number }) => void) | null = null;
+  /** The batter, once he's dropped the bat and is running. */
+  private batterRun: Mover | null = null;
+  private batterHome = new THREE.Vector3();
+  private batterYaw = 0;
+  /** The bat he drops (or flips) when he takes off. */
+  private droppedBat: THREE.Group | null = null;
+  private batVel = new THREE.Vector3();
+  private batSpin = new THREE.Vector3();
+  private batBounces = 0;
+  /** Which runner model each sim runner uses (by the base he started on). */
+  private runnerModels = new WeakMap<PlaySim, Map<string, number>>();
+  private umpCall: { kind: UmpireCall; at: number | null } | null = null;
 
   constructor(scene: THREE.Scene, offense: TeamColors, defense: TeamColors) {
     this.offense = offense;
@@ -217,6 +238,44 @@ export class FieldActors {
     this.batter.root.rotation.y = lefty ? -Math.PI / 2 : Math.PI / 2;
     this.batter.apply(BATTER_STANCE);
     this.group.add(this.batter.root);
+    this.batterHome.copy(this.batter.root.position);
+    this.batterYaw = this.batter.root.rotation.y;
+    if (this.droppedBat) this.group.remove(this.droppedBat);
+    this.droppedBat = this.batter.bat ? this.batter.bat.clone() : null;
+    if (this.droppedBat) {
+      this.droppedBat.visible = false;
+      this.group.add(this.droppedBat);
+    }
+    this.batterRun = null;
+  }
+
+  /** The batter back in the box with his bat (after a ball in play). */
+  resetBatter(): void {
+    const b = this.batter;
+    b.root.position.copy(this.batterHome);
+    b.root.rotation.set(0, this.batterYaw, 0);
+    b.root.visible = true;
+    if (b.bat) b.bat.visible = true;
+    if (this.droppedBat) this.droppedBat.visible = false;
+    this.batterRun = null;
+  }
+
+  /** The plate umpire makes a call (`now` in game ms; omit to start on the next update). */
+  umpireCall(kind: UmpireCall, now?: number): void {
+    this.umpCall = { kind, at: now ?? null };
+  }
+
+  /** Animate the umpire's call, if he's making one. */
+  updateUmpire(now: number): void {
+    if (!this.umpCall) return;
+    if (this.umpCall.at === null) this.umpCall.at = now;
+    const t = (now - this.umpCall.at) / 1000;
+    if (t > 1.6) {
+      this.umpCall = null;
+      this.umpire.apply(UMPIRE_POSE);
+      return;
+    }
+    this.umpire.apply(umpireCallPose(this.umpCall.kind, Math.max(0, t)));
   }
 
   /** Everyone back to their spots for the next pitch. */
@@ -362,39 +421,136 @@ export class FieldActors {
       show(m, speed > 1 ? 'run' : 'set', base, sim.t);
     });
 
-    // Runners (the batter-runner replaces the batter once he drops the bat).
-    const showBatterModel = contactElapsed < 0.35;
-    this.batter.root.visible = showBatterModel;
-    sim.runners.forEach((r, i) => {
-      const m = this.runners[i];
-      if (!m) return;
-      const visible = r.state !== 'out' && r.state !== 'scored' && !(r.isBatter && showBatterModel);
-      m.model.root.visible = visible;
-      if (!visible) return;
-      const p = sim.runnerPosition(r);
-      const moved = Math.hypot(p.x - m.lastX, p.z - m.lastZ);
-      m.lastX = p.x;
-      m.lastZ = p.z;
-      m.model.root.position.set(p.x, 0, p.z);
-      if (r.state === 'run' && moved > 0.001) {
-        const target: XZ = BASES[(r.returning ? r.base : r.next ?? r.base) % 4];
-        root(m).rotation.y = Math.atan2(target.x - p.x, target.z - p.z);
-        m.phase += moved * 0.42;
-        show(m, 'run', runPose(m.phase, 1), sim.t);
+    // Runners: each keeps his own model; the batter runs in his own body once he drops the bat.
+    let models = this.runnerModels.get(sim);
+    if (!models) {
+      models = new Map();
+      for (const r of sim.runners) if (!r.isBatter) models.set(r.id, Math.max(0, Math.min(2, r.base - 1)));
+      this.runnerModels.set(sim, models);
+    }
+    const homeRun = sim.setup.path.homeRun && !sim.setup.foul;
+    const amt = homeRun ? 0.42 : 1;
+    const used = new Set<number>();
+    for (const r of sim.runners) {
+      let m: Mover;
+      if (r.isBatter) {
+        if (contactElapsed < 0.35) {
+          this.batter.root.visible = true;
+          continue;
+        }
+        if (!this.batterRun) this.startBatterRun(homeRun, sim.t);
+        m = this.batterRun!;
       } else {
-        root(m).rotation.y = Math.atan2(-p.x, -p.z) + Math.PI; // face the infield
-        show(m, 'lead', LEADOFF_POSE, sim.t);
+        const k = models.get(r.id) ?? 0;
+        used.add(k);
+        m = this.runners[k];
       }
+      this.poseRunner(m, r, sim, amt, r.isBatter ? contactElapsed : 99);
+    }
+    this.runners.forEach((m, k) => {
+      if (!used.has(k)) m.model.root.visible = false;
     });
-    for (let i = sim.runners.length; i < this.runners.length; i++) this.runners[i].model.root.visible = false;
+    this.updateDroppedBat(1 / 60);
+  }
+
+  private startBatterRun(homeRun: boolean, t: number): void {
+    const b = this.batter;
+    this.batterRun = { model: b, phase: 0, lastX: b.root.position.x, lastZ: b.root.position.z, throwAt: -1, ready: 0, changeAt: t, anim: 'swing', last: null };
+    // Let go of the bat: a flip on a home run, a toss otherwise.
+    if (b.bat && this.droppedBat) {
+      b.root.updateMatrixWorld();
+      b.bat.updateMatrixWorld();
+      b.bat.matrixWorld.decompose(this.droppedBat.position, this.droppedBat.quaternion, this.droppedBat.scale);
+      this.droppedBat.scale.setScalar(Math.abs(this.droppedBat.scale.x));
+      this.droppedBat.visible = true;
+      b.bat.visible = false;
+      const toFirst = new THREE.Vector3(1, 0, 0);
+      this.batVel.set(toFirst.x * (homeRun ? 3 : 7) + (Math.random() - 0.5) * 3, homeRun ? 17 : 6, 4 + Math.random() * 3);
+      this.batSpin.set((Math.random() - 0.5) * 6, (Math.random() - 0.5) * 4, homeRun ? 14 : 7);
+      this.batBounces = 0;
+    }
+  }
+
+  private updateDroppedBat(dt: number): void {
+    const bat = this.droppedBat;
+    if (!bat || !bat.visible || this.batBounces > 2) return;
+    this.batVel.y -= 32 * dt;
+    bat.position.addScaledVector(this.batVel, dt);
+    bat.rotation.x += this.batSpin.x * dt;
+    bat.rotation.y += this.batSpin.y * dt;
+    bat.rotation.z += this.batSpin.z * dt;
+    if (bat.position.y < 0.12 && this.batVel.y < 0) {
+      bat.position.y = 0.12;
+      this.batBounces++;
+      this.batVel.set(this.batVel.x * 0.5, -this.batVel.y * 0.3, this.batVel.z * 0.5);
+      this.batSpin.multiplyScalar(0.4);
+      if (this.batBounces > 2) {
+        // Come to rest lying flat on the dirt.
+        const dir = new THREE.Vector3(0, 1, 0).applyQuaternion(bat.quaternion);
+        dir.y = 0;
+        if (dir.lengthSq() < 1e-4) dir.set(1, 0, 0);
+        bat.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+      }
+    }
+  }
+
+  private poseRunner(m: Mover, r: PlaySim['runners'][number], sim: PlaySim, amt: number, sinceContact: number): void {
+    const rt = m.model.root;
+    rt.visible = r.state !== 'scored';
+    if (!rt.visible) return;
+    rt.rotation.order = 'YXZ';
+    rt.rotation.x = 0;
+    if (r.state === 'out') {
+      // Thrown out: pull up where he was and stand there.
+      rt.position.set(m.lastX, 0, m.lastZ);
+      show(m, 'stand', STAND_POSE, sim.t);
+      return;
+    }
+    let p = sim.runnerPosition(r);
+    // The batter starts from the box, not the middle of the plate.
+    if (sinceContact < 0.8) {
+      const k = Math.min(1, (sinceContact - 0.35) / 0.45);
+      p = { x: this.batterHome.x + (p.x - this.batterHome.x) * k, z: this.batterHome.z + (p.z - this.batterHome.z) * k };
+    }
+    const moved = Math.hypot(p.x - m.lastX, p.z - m.lastZ);
+    m.lastX = p.x;
+    m.lastZ = p.z;
+    rt.position.set(p.x, 0, p.z);
+    const toward = r.returning ? r.base : r.next;
+    const target: XZ = BASES[((toward ?? r.base) + 4) % 4];
+
+    // Slide in on a close play: the ball is (nearly) there and he's a few steps away.
+    if (r.state === 'run' && toward !== null && toward > 1) {
+      const left = r.returning ? r.prog : 90 - r.prog;
+      const b = sim.ball;
+      const bp = basePos(toward);
+      const ballThere =
+        (b.kind === 'thrown' && b.base === toward && b.t1 - sim.t < 0.9) ||
+        (b.kind === 'held' && Math.hypot(sim.fielders[b.holder].x - bp.x, sim.fielders[b.holder].z - bp.z) < 10);
+      if (ballThere && left < 11 && left > 0.5 && (m.slideUntil ?? -1) < sim.t) {
+        m.slideUntil = sim.t + left / 22 + 0.7;
+        const d = { x: (target.x - p.x) / (Math.hypot(target.x - p.x, target.z - p.z) || 1), z: (target.z - p.z) / (Math.hypot(target.x - p.x, target.z - p.z) || 1) };
+        this.onDust?.({ x: p.x, y: 0, z: p.z }, 1.4, d);
+      }
+    }
+    if ((m.slideUntil ?? -1) > sim.t) {
+      rt.rotation.y = Math.atan2(target.x - p.x, target.z - p.z);
+      show(m, 'slide', slidePose(), sim.t);
+      if (moved > 0.05 && Math.random() < 0.35) this.onDust?.({ x: p.x, y: 0, z: p.z }, 0.6, { x: 0, z: 0 });
+      return;
+    }
+    if (r.state === 'run' && moved > 0.001) {
+      rt.rotation.y = Math.atan2(target.x - p.x, target.z - p.z);
+      m.phase += moved * (amt < 1 ? 0.62 : 0.42);
+      show(m, amt < 1 ? 'jog' : 'run', runPose(m.phase, amt), sim.t);
+    } else {
+      rt.rotation.y = Math.atan2(-p.x, -p.z) + Math.PI; // face the infield
+      show(m, 'lead', LEADOFF_POSE, sim.t);
+    }
   }
 
   /** World position of a fielder's hand (for the ball in hand). */
   fielderPosition(pos: FieldPosition): THREE.Vector3 {
     return this.fielders.get(pos)!.model.root.position.clone();
   }
-}
-
-function root(m: Mover): THREE.Group {
-  return m.model.root;
 }

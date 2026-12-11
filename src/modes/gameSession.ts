@@ -281,6 +281,7 @@ export class GameSession {
       const userPos = g.userFieldPosition();
       if (userPos) actors.setFielderLook(userPos, profileLook(this.opts.profile));
       actors.setBaseRunners(g.state.bases);
+      actors.onDust = (p, power, dir) => deps.fx.dustAt(p, power, undefined, dir);
       const ball = new BallView(deps.scene);
       ball.setCamera(deps.cam.camera);
       const play = new LivePlay(
@@ -386,6 +387,7 @@ export class GameSession {
     }
     if (this.fielding) {
       this.fielding.play.update(dt);
+      this.fielding.actors.updateUmpire(performance.now());
       this.deps.cam.update(dt);
       if (this.fielding.play.done) this.endFielding();
       return;

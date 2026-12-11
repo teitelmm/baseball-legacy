@@ -458,10 +458,13 @@ export class LivePlay {
           break;
         case 'out':
           hud.flash(`${name(e.runnerId)} out at ${BASE_NAMES[e.base]}`.trim());
+          if (e.base % 4 === 0) this.d.actors.umpireCall('out');
           fx.dustAt({ ...basePos(e.base), y: 0 }, 1.2);
           crowd.excite(0.35, 1.5);
           break;
         case 'score':
+          // A play at the plate: the umpire signals safe.
+          if (this.sim.ball.kind === 'thrown' && this.sim.ball.base % 4 === 0) this.d.actors.umpireCall('safe');
           sfx.crowd(0.4, 1.5);
           hud.flash(`${name(e.runnerId)} scores!`.trim());
           fx.dustAt({ x: 0, y: 0, z: 0 }, 1.2);
