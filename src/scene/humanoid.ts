@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BONE_NAMES, bodyFor, bodyMaterial, clothShader, type BindJoints } from './bodyMesh';
+import { BONE_NAMES, bodyFor, bodyMaterial, clothShader, FACE, headGeometry, headMaterial, shoeGeometry, shoeMaterial, type BindJoints } from './bodyMesh';
 
 /** [x, y, z] in the model's root space. The model faces +z; its right side is -x. */
 export type P3 = [number, number, number];
@@ -443,6 +443,7 @@ export class Humanoid {
   /** Head, face, hair and cap/helmet: turns on the neck. */
   readonly head = new THREE.Group();
   private readonly blob: THREE.Mesh;
+  private readonly headMesh: THREE.Mesh;
   readonly bat: THREE.Group | null;
   /** The skinned body and its bones (BONE_NAMES order), driven from the solved pose. */
   private readonly bones: THREE.Bone[];
@@ -475,14 +476,10 @@ export class Humanoid {
     const skinDark = skinMaterial(shade(app.skin, 0.86));
     const cap = new THREE.MeshStandardMaterial({ map: capTexture(app.cap), roughness: 0.75 });
     const sleeve = new THREE.MeshStandardMaterial({ color: accent, roughness: 0.8 });
-    const shoe = new THREE.MeshStandardMaterial({ color: '#111', roughness: 0.5 });
     const glove = new THREE.MeshStandardMaterial({ color: app.gloveColor ?? '#7a4a21', roughness: 0.55 });
     const gloveDark = new THREE.MeshStandardMaterial({ color: shade(app.gloveColor ?? '#7a4a21', 0.72), roughness: 0.6 });
     const dark = new THREE.MeshStandardMaterial({ color: '#141414', roughness: 0.6 });
     const metal = new THREE.MeshStandardMaterial({ color: '#b9bcc2', roughness: 0.35, metalness: 0.8 });
-    const hairMat = new THREE.MeshStandardMaterial({ color: app.hairColor ?? '#2a1b12', roughness: 0.9 });
-    const sole = new THREE.MeshStandardMaterial({ color: '#2b2b2b', roughness: 0.8 });
-    const lip = new THREE.MeshStandardMaterial({ color: shade(app.skin, 0.8), roughness: 0.5 });
 
     this.root.add(this.pelvis);
     this.pelvis.add(this.chest);
@@ -532,121 +529,38 @@ export class Humanoid {
       this.chest.add(front);
     }
 
-    // Head: a cranium with a jaw blended in below it, so there's a chin and cheekbones
-    // instead of a ball.
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.37, 28, 20), skin);
-    head.scale.set(0.95, 1.02, 1.05);
-    head.position.set(0, 2.3, -0.02);
-    head.castShadow = true;
-    this.chest.add(head);
-    const jaw = new THREE.Mesh(new THREE.SphereGeometry(0.34, 22, 16), skin);
-    jaw.scale.set(0.8, 0.62, 0.82);
-    jaw.position.set(0, 2.02, 0.05);
-    jaw.castShadow = true;
-    this.chest.add(jaw);
+    // Head: one sculpted surface (skull, jaw, cheekbones, brow, nose, lips, ears) with the
+    // hair, beard, brows, lips and eye black painted on. Built around the neck pivot.
+    const NECK = 1.9;
+    const headMesh = new THREE.Mesh(
+      headGeometry(),
+      headMaterial({ skin: app.skin, hair: app.hairColor ?? '#2a1b12', hairStyle: app.hair ?? 'short', facialHair: app.facialHair ?? 'none', eyeBlack: !!app.eyeBlack }),
+    );
+    headMesh.castShadow = true;
+    headMesh.position.y = NECK;
+    // Below the neck line, so it isn't moved to the head group with the face parts; it
+    // follows the head through the group the face parts join (added at the end).
+    this.headMesh = headMesh;
 
-    // Ears and nose.
-    const earGeo = new THREE.SphereGeometry(0.085, 10, 8);
-    for (const x of [-0.355, 0.355]) {
-      const ear = new THREE.Mesh(earGeo, skin);
-      ear.scale.set(0.5, 1, 0.8);
-      ear.position.set(x, 2.26, -0.02);
-      this.chest.add(ear);
-    }
-    const nose = new THREE.Mesh(new THREE.SphereGeometry(0.06, 10, 8), skin);
-    nose.scale.set(0.8, 1.15, 1);
-    nose.position.set(0, 2.19, 0.4);
-    this.chest.add(nose);
-
-    // Face: eyes (whites, iris, pupil, upper lid), brows, lips, eye black, facial hair. The face points +z.
-    const eyeGeo = new THREE.SphereGeometry(0.05, 14, 10);
-    const lidGeo = new THREE.SphereGeometry(0.054, 12, 6, 0, Math.PI * 2, 0, Math.PI * 0.5);
-    const irisGeo = new THREE.CircleGeometry(0.03, 16);
+    // Eyes set in their sockets: white, iris, pupil, and a lid.
+    const eyeGeo = new THREE.SphereGeometry(0.052, 16, 12);
+    const lidGeo = new THREE.SphereGeometry(0.056, 14, 6, 0, Math.PI * 2, 0, Math.PI * 0.5);
+    const irisGeo = new THREE.CircleGeometry(0.03, 18);
     const pupilGeo = new THREE.CircleGeometry(0.014, 12);
-    const white = new THREE.MeshStandardMaterial({ color: '#f4f1ea', roughness: 0.3 });
-    const iris = new THREE.MeshStandardMaterial({ color: irisColor(app.skin, (app.number ?? 0) + (app.hair?.length ?? 0)), roughness: 0.4 });
-    const browGeo = new THREE.BoxGeometry(0.13, 0.03, 0.035);
-    for (const x of [-0.13, 0.13]) {
+    const white = new THREE.MeshPhysicalMaterial({ color: '#f1ede4', roughness: 0.2, clearcoat: 1, clearcoatRoughness: 0.05 });
+    const iris = new THREE.MeshStandardMaterial({ color: irisColor(app.skin, (app.number ?? 0) + (app.hair?.length ?? 0)), roughness: 0.35 });
+    for (const x of [-FACE.eyeX, FACE.eyeX]) {
+      const y = NECK + FACE.eyeY;
       const eye = new THREE.Mesh(eyeGeo, white);
-      eye.position.set(x, 2.31, 0.36);
-      this.chest.add(eye);
+      eye.position.set(x, y, FACE.eyeZ);
       const ir = new THREE.Mesh(irisGeo, iris);
-      ir.position.set(x, 2.31, 0.408);
-      this.chest.add(ir);
+      ir.position.set(x, y, FACE.eyeZ + 0.051);
       const pupil = new THREE.Mesh(pupilGeo, dark);
-      pupil.position.set(x, 2.31, 0.41);
-      this.chest.add(pupil);
+      pupil.position.set(x, y, FACE.eyeZ + 0.052);
       const lid = new THREE.Mesh(lidGeo, skinDark);
-      lid.position.set(x, 2.312, 0.36);
-      lid.rotation.x = -0.45;
-      this.chest.add(lid);
-      const brow = new THREE.Mesh(browGeo, hairMat);
-      brow.position.set(x, 2.385, 0.385);
-      brow.rotation.z = x < 0 ? -0.12 : 0.12;
-      this.chest.add(brow);
-      if (app.eyeBlack) {
-        // A smear on the cheekbone, just under the eye.
-        const eb = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.035, 0.015), dark);
-        eb.position.set(x * 1.1, 2.235, 0.37);
-        eb.rotation.z = x < 0 ? 0.15 : -0.15;
-        this.chest.add(eb);
-      }
-    }
-    // Lips: a thin upper lip, a fuller lower one, and the line between them.
-    const upperLip = new THREE.Mesh(new THREE.CapsuleGeometry(0.016, 0.1, 4, 10), lip);
-    upperLip.rotation.z = Math.PI / 2;
-    upperLip.position.set(0, 2.1, 0.325);
-    const lowerLip = new THREE.Mesh(new THREE.CapsuleGeometry(0.02, 0.085, 4, 10), lip);
-    lowerLip.rotation.z = Math.PI / 2;
-    lowerLip.position.set(0, 2.068, 0.322);
-    const mouthLine = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.008, 0.01), dark);
-    mouthLine.position.set(0, 2.085, 0.338);
-    this.chest.add(upperLip, lowerLip, mouthLine);
-    const fh = app.facialHair ?? 'none';
-    if (fh === 'beard' || fh === 'stubble') {
-      const beard = new THREE.Mesh(
-        new THREE.SphereGeometry(0.4, 16, 10, 0, Math.PI, Math.PI * 0.55, Math.PI * 0.4),
-        fh === 'stubble' ? new THREE.MeshStandardMaterial({ color: app.hairColor ?? '#2a1b12', transparent: true, opacity: 0.35 }) : hairMat,
-      );
-      beard.scale.set(0.92, 1.0, 0.9);
-      beard.position.set(0, 2.2, 0.02);
-      this.chest.add(beard);
-    }
-    if (fh === 'goatee') {
-      const g = new THREE.Mesh(new THREE.SphereGeometry(0.1, 10, 8), hairMat);
-      g.scale.set(1, 1.3, 0.6);
-      g.position.set(0, 1.95, 0.29);
-      this.chest.add(g);
-    }
-    if (fh === 'mustache' || fh === 'goatee' || fh === 'beard') {
-      const m = new THREE.Mesh(new THREE.CapsuleGeometry(0.022, 0.2, 4, 10), hairMat);
-      m.rotation.z = Math.PI / 2;
-      m.position.set(0, 2.135, 0.35);
-      this.chest.add(m);
-    }
-
-    // Hair shows below the cap at the back and sides.
-    const hair = app.hair ?? 'short';
-    if (hair !== 'none') {
-      const r = hair === 'buzz' ? 0.385 : hair === 'curly' ? 0.43 : 0.41;
-      const band = new THREE.Mesh(new THREE.SphereGeometry(r, 24, 12, Math.PI, Math.PI, Math.PI * 0.3, Math.PI * 0.35), hairMat);
-      band.scale.set(0.97, 1.05, 1.02);
-      band.position.set(0, 2.3, -0.02);
-      this.chest.add(band);
-      if (hair === 'long') {
-        // Hair down the back of the neck, hugging the head.
-        const tail = new THREE.Mesh(new THREE.SphereGeometry(0.3, 18, 12, Math.PI * 0.6, Math.PI * 0.8, Math.PI * 0.35, Math.PI * 0.5), hairMat);
-        tail.scale.set(1.15, 1.25, 1.05);
-        tail.position.set(0, 2.1, -0.06);
-        this.chest.add(tail);
-      }
-      if (hair === 'curly') {
-        for (const [x, z] of [[-0.3, -0.2], [0.3, -0.2], [0, -0.38], [-0.18, -0.34], [0.18, -0.34]]) {
-          const c = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), hairMat);
-          c.position.set(x, 2.12, z);
-          this.chest.add(c);
-        }
-      }
+      lid.position.set(x, y + 0.003, FACE.eyeZ);
+      lid.rotation.x = -0.5;
+      this.chest.add(eye, ir, pupil, lid);
     }
 
     if (opts.bat) {
@@ -733,17 +647,14 @@ export class Humanoid {
       this.bones[5].add(guard);
     }
 
-    // Cleats: a rounded upper on a light sole.
+    // Cleats: sculpted, with a swoosh in the team colour.
+    const cleatMat = shoeMaterial(accent);
     const makeShoe = () => {
-      const shoeG = new THREE.Group();
-      const upper = new THREE.Mesh(new THREE.CapsuleGeometry(0.16, 0.5, 6, 12), shoe);
-      upper.rotation.x = Math.PI / 2;
-      upper.scale.set(1.05, 1, 0.78);
-      upper.position.set(0, 0.03, 0.22);
-      const base = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.05, 0.78), sole);
-      base.position.set(0, -0.09, 0.22);
-      shoeG.add(upper, base);
-      return shoeG;
+      const g = new THREE.Group();
+      const m = new THREE.Mesh(shoeGeometry(), cleatMat);
+      m.castShadow = true;
+      g.add(m);
+      return g;
     };
     this.feet = { R: makeShoe(), L: makeShoe() };
     this.root.add(this.feet.R, this.feet.L);
@@ -840,6 +751,8 @@ export class Humanoid {
       }
     }
     this.chest.add(this.head);
+    this.headMesh.position.y -= NECK;
+    this.head.add(this.headMesh);
 
     // Only the big parts cast shadows; eyes, brows, buttons and the like aren't worth the cost.
     this.root.traverse((o) => {

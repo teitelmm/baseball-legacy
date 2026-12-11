@@ -223,22 +223,8 @@ const EDGES = [
   [3, 7],
 ];
 
-const cache = new Map<string, BodyData>();
-
-/** The body for a build (cached: every player with the same build shares the geometry). */
-export function bodyFor(key: string, joints: BindJoints, bw: number, lw: number, step = 0.04): BodyData {
-  const hit = cache.get(key);
-  if (hit) return hit;
-  const P = buildPrims(joints, bw, lw);
-  const f = (x: number, y: number, z: number) => evalPrims(P, x, y, z);
-
-  // Grid over the body's bounds.
-  const min = new THREE.Vector3(Infinity, Infinity, Infinity);
-  const max = new THREE.Vector3(-Infinity, -Infinity, -Infinity);
-  for (const p of P) {
-    min.min(p.min);
-    max.max(p.max);
-  }
+/** Marching cubes over a distance field: positions and raw triangles (shared vertices). */
+function polygonize(f: SDF, min: THREE.Vector3, max: THREE.Vector3, step: number): { pos: number[]; tris: number[] } {
   const nx = Math.ceil((max.x - min.x) / step) + 1;
   const ny = Math.ceil((max.y - min.y) / step) + 1;
   const nz = Math.ceil((max.z - min.z) / step) + 1;
@@ -251,8 +237,6 @@ export function bodyFor(key: string, joints: BindJoints, bw: number, lw: number,
       for (let ix = 0; ix < nx; ix++) field[idx(ix, iy, iz)] = f(min.x + ix * step, y, z);
     }
   }
-
-  // Marching cubes, sharing a vertex per crossed grid edge.
   const edgeVert = new Int32Array(nx * ny * nz * 3).fill(-1);
   const pos: number[] = [];
   const tris: number[] = [];
@@ -274,15 +258,13 @@ export function bodyFor(key: string, joints: BindJoints, bw: number, lw: number,
     edgeVert[key] = vi;
     return vi;
   };
-  const cv = new Float32Array(8);
   for (let iz = 0; iz < nz - 1; iz++) {
     for (let iy = 0; iy < ny - 1; iy++) {
       for (let ix = 0; ix < nx - 1; ix++) {
         let ci = 0;
         for (let c = 0; c < 8; c++) {
           const o = CORNERS[c];
-          cv[c] = field[idx(ix + o[0], iy + o[1], iz + o[2])];
-          if (cv[c] < 0) ci |= 1 << c;
+          if (field[idx(ix + o[0], iy + o[1], iz + o[2])] < 0) ci |= 1 << c;
         }
         if (edgeTable[ci] === 0) continue;
         const base = ci * 16;
@@ -292,6 +274,262 @@ export function bodyFor(key: string, joints: BindJoints, bw: number, lw: number,
       }
     }
   }
+  return { pos, tris };
+}
+
+/** Normals from the field's gradient, triangles turned to face out. */
+function finishMesh(f: SDF, pos: number[], tris: number[]): { normals: Float32Array; index: number[] } {
+  const n = pos.length / 3;
+  const normals = new Float32Array(n * 3);
+  const e = 0.004;
+  for (let i = 0; i < n; i++) {
+    const x = pos[i * 3];
+    const y = pos[i * 3 + 1];
+    const z = pos[i * 3 + 2];
+    const gx = f(x + e, y, z) - f(x - e, y, z);
+    const gy = f(x, y + e, z) - f(x, y - e, z);
+    const gz = f(x, y, z + e) - f(x, y, z - e);
+    const gl = Math.hypot(gx, gy, gz) || 1;
+    normals[i * 3] = gx / gl;
+    normals[i * 3 + 1] = gy / gl;
+    normals[i * 3 + 2] = gz / gl;
+  }
+  const index: number[] = [];
+  const va = new THREE.Vector3();
+  const vb = new THREE.Vector3();
+  const vc = new THREE.Vector3();
+  for (let t = 0; t < tris.length; t += 3) {
+    let [a, b, c] = [tris[t], tris[t + 1], tris[t + 2]];
+    if (a === b || b === c || a === c) continue;
+    va.fromArray(pos, a * 3);
+    vb.fromArray(pos, b * 3);
+    vc.fromArray(pos, c * 3);
+    const fn = vb.sub(va).cross(vc.sub(va));
+    const sx = normals[a * 3] + normals[b * 3] + normals[c * 3];
+    const sy = normals[a * 3 + 1] + normals[b * 3 + 1] + normals[c * 3 + 1];
+    const sz = normals[a * 3 + 2] + normals[b * 3 + 2] + normals[c * 3 + 2];
+    if (fn.x * sx + fn.y * sy + fn.z * sz < 0) [b, c] = [c, b];
+    index.push(a, b, c);
+  }
+  return { normals, index };
+}
+
+// ---------------------------------------------------------------------------
+// Head
+
+/** Where the face features sit, in the head's own space (origin at the neck pivot, face toward +z). */
+export const FACE = {
+  eyeY: 0.41,
+  eyeX: 0.128,
+  eyeZ: 0.335,
+  socketZ: 0.37,
+};
+
+let headGeo: THREE.BufferGeometry | null = null;
+
+/**
+ * A sculpted head: skull, jaw and chin, cheekbones, a brow ridge, a nose with a bridge and
+ * nostrils, lips, eye sockets and ears, blended into one smooth surface.
+ */
+export function headGeometry(): THREE.BufferGeometry {
+  if (headGeo) return headGeo;
+  const v = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
+  const parts: SDF[] = [
+    ellipsoid(v(0, 0.44, -0.03), v(0.345, 0.37, 0.39)),
+    ellipsoid(v(0, 0.19, 0.06), v(0.27, 0.27, 0.3)),
+    ellipsoid(v(0, 0.06, 0.2), v(0.12, 0.09, 0.11)),
+    ellipsoid(v(-0.19, 0.32, 0.21), v(0.1, 0.08, 0.1)),
+    ellipsoid(v(0.19, 0.32, 0.21), v(0.1, 0.08, 0.1)),
+    roundCone(v(-0.2, 0.46, 0.3), v(0.2, 0.46, 0.3), 0.055, 0.055),
+    roundCone(v(0, 0.43, 0.36), v(0, 0.27, 0.43), 0.032, 0.05),
+    ellipsoid(v(0, 0.27, 0.39), v(0.075, 0.045, 0.05)),
+    ellipsoid(v(0, 0.2, 0.33), v(0.085, 0.026, 0.045)),
+    ellipsoid(v(0, 0.165, 0.325), v(0.075, 0.03, 0.045)),
+    ellipsoid(v(-0.355, 0.36, -0.02), v(0.05, 0.1, 0.075)),
+    ellipsoid(v(0.355, 0.36, -0.02), v(0.05, 0.1, 0.075)),
+  ];
+  const sockets = [v(-FACE.eyeX, FACE.eyeY, FACE.socketZ), v(FACE.eyeX, FACE.eyeY, FACE.socketZ)];
+  const f: SDF = (x, y, z) => {
+    let d = 1e9;
+    for (const p of parts) d = smin(d, p(x, y, z), 0.06);
+    // Carve the eye sockets (smooth subtraction).
+    for (const c of sockets) {
+      const s = Math.hypot(x - c.x, y - c.y, z - c.z) - 0.068;
+      const h = Math.max(0.035 - Math.abs(-d - s), 0) / 0.035;
+      d = Math.max(d, -s) + h * h * 0.035 * 0.25;
+    }
+    return d;
+  };
+  const { pos, tris } = polygonize(f, v(-0.45, -0.1, -0.5), v(0.45, 0.88, 0.52), 0.02);
+  const { normals, index } = finishMesh(f, pos, tris);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geo.setIndex(index);
+  geo.computeBoundingSphere();
+  headGeo = geo;
+  return geo;
+}
+
+let shoeGeo: THREE.BufferGeometry | null = null;
+
+/** A cleat: heel, toe box, ankle collar and sole (origin at the ankle, toe toward +z, ground at y = -0.12). */
+export function shoeGeometry(): THREE.BufferGeometry {
+  if (shoeGeo) return shoeGeo;
+  const v = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
+  const upper: SDF[] = [
+    ellipsoid(v(0, -0.02, -0.06), v(0.135, 0.1, 0.15)),
+    ellipsoid(v(0, -0.045, 0.42), v(0.145, 0.08, 0.2)),
+    roundCone(v(0, -0.01, -0.03), v(0, -0.04, 0.38), 0.13, 0.12),
+    roundCone(v(0, 0.0, -0.03), v(0, 0.13, -0.05), 0.13, 0.115),
+  ];
+  const sole = ellipsoid(v(0, -0.095, 0.21), v(0.15, 0.04, 0.44));
+  const f: SDF = (x, y, z) => {
+    let d = 1e9;
+    for (const p of upper) d = smin(d, p(x, y, z), 0.05);
+    d = smin(d, sole(x, y, z), 0.015);
+    return Math.max(d, -0.122 - y);
+  };
+  const { pos, tris } = polygonize(f, v(-0.2, -0.14, -0.26), v(0.2, 0.26, 0.7), 0.018);
+  const { normals, index } = finishMesh(f, pos, tris);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geo.setIndex(index);
+  geo.computeBoundingSphere();
+  shoeGeo = geo;
+  return geo;
+}
+
+/** Black leather upper, a team-colour swoosh on the sides, a lighter sole edge. */
+export function shoeMaterial(accent: string): THREE.MeshPhysicalMaterial {
+  const m = new THREE.MeshPhysicalMaterial({ color: '#ffffff', roughness: 0.45, clearcoat: 0.5, clearcoatRoughness: 0.35 });
+  const uniforms = { uAccent: { value: new THREE.Color(accent) } };
+  m.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, uniforms);
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vShoe;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvShoe = position;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vShoe;\nuniform vec3 uAccent;')
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        {
+          vec3 p = vShoe;
+          vec3 col = vec3(0.045);
+          if (p.y < -0.075) col = vec3(0.82, 0.8, 0.76);
+          if (p.y < -0.105) col = vec3(0.12);
+          // Swoosh: a curved stripe along each side, rising toward the heel.
+          float line = p.y - (-0.03 + (0.25 - p.z) * 0.16);
+          float sw = step(0.09, abs(p.x)) * smoothstep(0.022, 0.012, abs(line)) * step(-0.1, p.z) * step(p.z, 0.42);
+          col = mix(col, uAccent, sw);
+          diffuseColor.rgb = col;
+        }`,
+      );
+  };
+  m.customProgramCacheKey = () => 'shoe';
+  return m;
+}
+
+export interface HeadLook {
+  skin: string;
+  hair: string;
+  hairStyle: 'none' | 'buzz' | 'short' | 'long' | 'curly';
+  facialHair: 'none' | 'stubble' | 'mustache' | 'goatee' | 'beard';
+  eyeBlack: boolean;
+}
+
+/** Skin with hair, beard, brows, lips and eye black painted on per pixel. */
+export function headMaterial(look: HeadLook): THREE.MeshPhysicalMaterial {
+  const m = new THREE.MeshPhysicalMaterial({ color: '#ffffff', roughness: 0.55, sheen: 0.35, sheenRoughness: 0.5, sheenColor: new THREE.Color(look.skin).multiplyScalar(1.2) });
+  const styles = { none: 0, buzz: 1, short: 2, long: 3, curly: 4 };
+  const beards = { none: 0, stubble: 1, mustache: 2, goatee: 3, beard: 4 };
+  const uniforms = {
+    uSkin: { value: new THREE.Color(look.skin) },
+    uHair: { value: new THREE.Color(look.hair) },
+    uStyle: { value: styles[look.hairStyle] },
+    uBeard: { value: beards[look.facialHair] },
+    uEyeBlack: { value: look.eyeBlack ? 1 : 0 },
+  };
+  m.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, uniforms);
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vHead;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvHead = position;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vHead;
+        uniform vec3 uSkin, uHair;
+        uniform float uStyle, uBeard, uEyeBlack;
+        float hh(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        float hairAmt = 0.0;
+        {
+          vec3 p = vHead;
+          float ax = abs(p.x);
+          vec3 col = uSkin;
+          // Warmer cheeks and lips, a little shadow under the brow.
+          col = mix(col, col * vec3(1.08, 0.9, 0.88), smoothstep(0.12, 0.0, length(vec2(ax - 0.19, p.y - 0.29))) * 0.5 * step(0.15, p.z));
+          col *= 1.0 - 0.12 * smoothstep(0.06, 0.0, abs(p.y - 0.385)) * step(0.25, p.z) * step(ax, 0.22);
+          float grain = hh(floor(p * 140.0));
+          // Hair under the cap: back and sides, sideburns.
+          float back = step(p.z, 0.14) * smoothstep(0.24, 0.3, p.y) * step(p.y, 0.6);
+          float burn = step(0.29, ax) * step(-0.06, p.z) * step(p.z, 0.16) * step(0.3, p.y);
+          float ear = smoothstep(0.1, 0.06, length(vec3((ax - 0.355) * 1.6, p.y - 0.36, p.z + 0.02)));
+          float hairM = max(back, burn) * (1.0 - ear);
+          if (uStyle > 2.5 && uStyle < 3.5) hairM = max(hairM, step(p.z, -0.05) * smoothstep(0.0, 0.08, p.y));
+          float hairDen = uStyle < 0.5 ? 0.0 : uStyle < 1.5 ? 0.55 : 1.0;
+          hairM *= hairDen * (uStyle > 3.5 ? mix(0.75, 1.0, grain) : mix(0.85, 1.0, grain));
+          // Facial hair.
+          float jaw = step(-0.08, p.z) * smoothstep(0.31, 0.27, p.y) * (1.0 - smoothstep(0.08, 0.02, abs(p.y - 0.18)) * step(ax, 0.1) * step(0.28, p.z));
+          float stache = step(ax, 0.11) * step(0.205, p.y) * step(p.y, 0.24) * step(0.3, p.z);
+          float chinM = step(ax, 0.1) * step(p.y, 0.15) * step(0.12, p.z);
+          float beardM = uBeard < 0.5 ? 0.0 : uBeard < 1.5 ? jaw * 0.38 : uBeard < 2.5 ? stache : uBeard < 3.5 ? max(stache, chinM) : max(jaw, stache);
+          beardM *= mix(0.8, 1.0, grain);
+          hairAmt = max(hairM, beardM);
+          col = mix(col, uHair, hairAmt);
+          // Brows.
+          float brow = step(0.05, ax) * step(ax, 0.2) * smoothstep(0.022, 0.0, abs(p.y - (0.475 - (ax - 0.12) * 0.12))) * step(0.27, p.z);
+          col = mix(col, uHair * 0.9, brow);
+          // Lips and the line between them.
+          float lips = step(ax, 0.085) * step(0.15, p.y) * step(p.y, 0.215) * step(0.3, p.z) * (1.0 - stache * step(0.5, uBeard) * step(uBeard, 2.5) - stache * step(3.5, uBeard));
+          col = mix(col, uSkin * vec3(0.78, 0.55, 0.52), lips * 0.85);
+          col *= 1.0 - 0.6 * step(ax, 0.07) * smoothstep(0.007, 0.0, abs(p.y - 0.185)) * step(0.33, p.z);
+          // Eye black on the cheekbones.
+          float eb = uEyeBlack * step(0.07, ax) * step(ax, 0.2) * smoothstep(0.025, 0.0, abs(p.y - 0.335)) * step(0.24, p.z);
+          col = mix(col, vec3(0.03), eb);
+          diffuseColor.rgb = col;
+        }`,
+      )
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.9, hairAmt);');
+  };
+  m.customProgramCacheKey = () => 'head';
+  return m;
+}
+
+const cache = new Map<string, BodyData>();
+
+/** The body for a build (cached: every player with the same build shares the geometry). */
+export function bodyFor(key: string, joints: BindJoints, bw: number, lw: number, step = 0.04): BodyData {
+  const hit = cache.get(key);
+  if (hit) return hit;
+  const P = buildPrims(joints, bw, lw);
+  const f = (x: number, y: number, z: number) => evalPrims(P, x, y, z);
+
+  // Grid over the body's bounds.
+  const min = new THREE.Vector3(Infinity, Infinity, Infinity);
+  const max = new THREE.Vector3(-Infinity, -Infinity, -Infinity);
+  for (const p of P) {
+    min.min(p.min);
+    max.max(p.max);
+  }
+  const { pos, tris } = polygonize(f, min, max, step);
 
   // Smooth normals from the field's gradient; skin weights from the nearest primitives.
   const n = pos.length / 3;
