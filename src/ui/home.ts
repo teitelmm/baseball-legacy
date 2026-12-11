@@ -133,6 +133,9 @@ export interface HomeHandlers {
   /** Current graphics quality, and changing it. */
   graphics: () => 'low' | 'medium' | 'high';
   setGraphics: (q: 'low' | 'medium' | 'high') => void;
+  /** Day game or night game under the lights. */
+  timeOfDay: () => 'day' | 'night';
+  setTimeOfDay: (t: 'day' | 'night') => void;
   /** Open the season hub for this slot's player. */
   season: (slot: number, profile: PlayerProfile, difficulty: DifficultyName) => void;
   /** The active player changed (use their ratings). */
@@ -337,6 +340,9 @@ export class Home {
     );
     opts.appendChild(
       segmented('graphics', 'GRAPHICS', [['low', 'Low'], ['medium', 'Medium'], ['high', 'High']], this.handlers.graphics(), (v) => this.handlers.setGraphics(v), true),
+    );
+    opts.appendChild(
+      segmented('time-of-day', 'GAME TIME', [['day', 'Day'], ['night', 'Night']], this.handlers.timeOfDay(), (v) => this.handlers.setTimeOfDay(v), true),
     );
     opts.appendChild(
       segmented('cpu-hand', 'CPU HAND (PRACTICE)', [['R', 'Right'], ['L', 'Left'], ['S', 'Mix']], this.prefs.cpuHand, (v) => this.setPref({ cpuHand: v }), true),

@@ -711,11 +711,13 @@ function foulPoles(): THREE.Group {
  * Lattice steel light towers: four tapering legs braced with cross-members, topped by a
  * frame of lamp banks that glow (and bloom when post-processing is on).
  */
+const LAMP_MAT = new THREE.MeshStandardMaterial({ color: '#ffffff', emissive: '#fff4d6', emissiveIntensity: 3.2 });
+
 function lightTowers(): THREE.Group {
   const g = new THREE.Group();
   const steel = new THREE.MeshStandardMaterial({ color: '#8a9099', roughness: 0.55, metalness: 0.6 });
   const frameMat = new THREE.MeshStandardMaterial({ color: '#3b4048', roughness: 0.6, metalness: 0.5 });
-  const lampMat = new THREE.MeshStandardMaterial({ color: '#ffffff', emissive: '#fff4d6', emissiveIntensity: 3.2 });
+  const lampMat = LAMP_MAT;
   const H = 140;
   const strut = new THREE.CylinderGeometry(0.35, 0.35, 1, 5);
   const beam = (a: THREE.Vector3, b: THREE.Vector3, mat: THREE.Material, r = 1) => {
@@ -807,6 +809,10 @@ function scoreboard(): THREE.Group {
 const SUN_DIR = new THREE.Vector3(-120, 220, 170).normalize();
 
 const SKY_GAIN = 0.5;
+/** At night: the light banks, high above and a little behind home plate. */
+const NIGHT_DIR = new THREE.Vector3(0.2, 1, 0.45).normalize();
+/** Where the key light comes from right now (the sun, or the light banks). */
+const lightDir = SUN_DIR.clone();
 
 /** Physically based daytime sky with a few clouds. */
 function sky(): Sky {
@@ -845,6 +851,62 @@ function skyEnvironment(renderer: THREE.WebGLRenderer): THREE.Texture {
   return env;
 }
 
+/** A night sky: deep blue overhead, city glow at the horizon, and stars. */
+function nightSky(): THREE.Mesh {
+  const m = new THREE.Mesh(
+    new THREE.SphereGeometry(5500, 48, 24),
+    new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+      vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+      fragmentShader: `
+        varying vec3 vDir;
+        float h(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5453); }
+        void main() {
+          float y = max(vDir.y, 0.0);
+          vec3 top = vec3(0.012, 0.02, 0.05);
+          vec3 glow = vec3(0.09, 0.08, 0.1);
+          vec3 col = mix(glow, top, pow(y, 0.45));
+          // Stars on a grid in direction space, fading near the bright horizon.
+          vec2 g = vec2(atan(vDir.x, vDir.z) * 180.0, vDir.y * 340.0);
+          vec2 cell = floor(g);
+          float r = h(cell);
+          float star = step(0.985, r) * smoothstep(0.42, 0.08, length(fract(g) - 0.5)) * (0.4 + 0.6 * h(cell + 7.0));
+          col += vec3(star) * smoothstep(0.08, 0.35, y) * 0.9;
+          gl_FragColor = vec4(col, 1.0);
+        }`,
+    }),
+  );
+  m.renderOrder = -1;
+  m.visible = false;
+  return m;
+}
+
+/** Image-based lighting for a night game: a dark sky with bright bands where the light banks are. */
+function nightEnvironment(renderer: THREE.WebGLRenderer): THREE.Texture {
+  const envScene = new THREE.Scene();
+  const ns = nightSky();
+  ns.visible = true;
+  envScene.add(ns);
+  const ground = new THREE.Mesh(new THREE.CircleGeometry(5000, 16), new THREE.MeshBasicMaterial({ color: '#16261a' }));
+  ground.rotation.x = -Math.PI / 2;
+  ground.position.y = -20;
+  envScene.add(ground);
+  const lamp = new THREE.MeshBasicMaterial({ color: new THREE.Color(6, 5.8, 5.2) });
+  for (let k = 0; k < 6; k++) {
+    const a = (k / 6) * Math.PI * 2 + 0.3;
+    const bank = new THREE.Mesh(new THREE.PlaneGeometry(600, 260), lamp);
+    bank.position.set(Math.sin(a) * 2600, 1400, Math.cos(a) * 2600);
+    bank.lookAt(0, 0, 0);
+    envScene.add(bank);
+  }
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const env = pmrem.fromScene(envScene, 0, 1, 20000).texture;
+  pmrem.dispose();
+  return env;
+}
+
 /** Build the ballpark into `scene` (including its sky lighting). */
 export function buildStadium(renderer: THREE.WebGLRenderer, scene: THREE.Scene): Stadium {
   const g = new THREE.Group();
@@ -874,10 +936,15 @@ export function buildStadium(renderer: THREE.WebGLRenderer, scene: THREE.Scene):
   g.add(foulPoles());
   g.add(lightTowers());
   g.add(scoreboard());
-  g.add(sky());
+  const daySky = sky();
+  g.add(daySky);
+  const night = nightSky();
+  g.add(night);
 
   // Lighting: warm sun, sky-based ambient light and a little hemisphere fill.
-  scene.environment = skyEnvironment(renderer);
+  const dayEnv = skyEnvironment(renderer);
+  let nightEnv: THREE.Texture | null = null;
+  scene.environment = dayEnv;
   scene.environmentIntensity = 0.5;
   const hemi = new THREE.HemisphereLight('#d6e8ff', '#3a5a2a', 0.35);
   g.add(hemi);
@@ -896,12 +963,33 @@ export function buildStadium(renderer: THREE.WebGLRenderer, scene: THREE.Scene):
   sun.shadow.bias = -0.0005;
   sun.shadow.normalBias = 0.02;
   g.add(sun, sun.target);
-  g.add(skyline());
+  const city = skyline();
+  g.add(city);
+  const cityMat = city.material as THREE.MeshBasicMaterial;
+
+  const setNight = (on: boolean) => {
+    daySky.visible = !on;
+    night.visible = on;
+    if (on && !nightEnv) nightEnv = nightEnvironment(renderer);
+    scene.environment = on ? nightEnv : dayEnv;
+    scene.environmentIntensity = on ? 0.35 : 0.5;
+    hemi.color.set(on ? '#3a4a70' : '#d6e8ff');
+    hemi.groundColor.set(on ? '#1a2a1a' : '#3a5a2a');
+    hemi.intensity = on ? 0.3 : 0.35;
+    // At night the light banks are the key light: high and nearly overhead, cooler white.
+    lightDir.copy(on ? NIGHT_DIR : SUN_DIR);
+    sun.color.set(on ? '#eef2ff' : '#fff1d6');
+    sun.intensity = on ? 2.3 : 2.6;
+    LAMP_MAT.emissiveIntensity = on ? 7 : 3.2;
+    cityMat.color.set(on ? '#262c3a' : '#ffffff');
+    if (scene.fog instanceof THREE.Fog) scene.fog.color.set(on ? '#0c1222' : '#cfe3f5');
+  };
 
   scene.add(g);
   return {
     group: g,
     followShadows: (camera: THREE.Camera) => followShadows(sun, camera),
+    setNight,
     update: (dt: number) => {
       crowdUniforms.uTime.value += dt;
       // Excitement eases back down to a murmur.
@@ -920,6 +1008,8 @@ export function buildStadium(renderer: THREE.WebGLRenderer, scene: THREE.Scene):
 const crowdTarget = { level: 0.12, until: 0 };
 
 export interface Stadium {
+  /** Switch between a day game and a night game under the lights. */
+  setNight: (on: boolean) => void;
   /** Advance the crowd animation. */
   update: (dt: number) => void;
   /** Get the crowd up (0..1) for a few seconds. */
@@ -948,6 +1038,6 @@ function followShadows(sun: THREE.DirectionalLight, camera: THREE.Camera): void 
   // Whole feet, so the shadows don't shimmer as the camera drifts.
   focus.set(Math.round(focus.x), 0, Math.round(focus.z));
   sun.target.position.copy(focus);
-  sun.position.copy(SUN_DIR).multiplyScalar(280).add(focus);
+  sun.position.copy(lightDir).multiplyScalar(280).add(focus);
   sun.target.updateMatrixWorld();
 }

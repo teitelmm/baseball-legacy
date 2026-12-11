@@ -76,7 +76,7 @@ The game opens on the home screen. **Create your player** first:
 - **Bonus points:** 15 points to spend, up to +8 on any one rating.
 - **Look:** skin tone, hair and hair color, facial hair, build, height (5'8"–6'6"), eye black, and bat and glove colors.
 
-Players are built from shaped parts rather than blocks: a cranium and jaw with eyes, lids, brows, a nose and lips; a muscled torso and limbs; hands with fingers and a fielder's glove with finger stalls and webbing. Uniforms are cloth with a visible weave, a button placket with piping, a collar, a belt with a buckle, and team pinstripes and cap logos where the team wears them.
+Players have one smooth, sculpted body and head (skull, jaw, cheekbones, nose, lips, ears, eyes set in their sockets), with the uniform, hair, beard, brows and eye black painted on per pixel: pinstripes, a button placket, stirrup socks, undershirt sleeves, a belt and buckle, and sculpted cleats with a team-colour swoosh. Fielders wear a glove with finger stalls and webbing; batters wear batting gloves, an elbow guard and a glossy helmet; caps carry the team letter.
 
 Up to three players are saved in your browser (**Change Player** on the home screen). Your player's name, ratings and look are used in practice and in games. A two-way player picks the day's role before each game:
 - **Pitch + bat:** start on the mound and hit as the DH.
@@ -155,6 +155,9 @@ his fist after a strikeout.
 **Graphics** (home screen): **High** adds ambient occlusion, bloom on the light towers, anti-aliasing and a broadcast
 color grade; **Medium** (the default) keeps everything but the ambient occlusion; **Low** is a plain render at reduced
 resolution for older laptops and phones (picked automatically on phones).
+
+**Game time** (home screen): **Day**, or **Night** under the lights (a starry sky, glowing light banks and
+night lighting). Saved with your other settings.
 
 **General**
 - **Esc** — pause / quit to menu

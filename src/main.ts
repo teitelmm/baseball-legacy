@@ -40,6 +40,25 @@ const scene = new THREE.Scene();
 scene.fog = new THREE.Fog('#cfe3f5', 900, 3200);
 const stadium = buildStadium(renderer, scene);
 
+// Day or night game (saved): under the lights the lamp banks light the park.
+const NIGHT_KEY = 'baseball-legacy:night';
+let nightGame = false;
+try {
+  nightGame = localStorage.getItem(NIGHT_KEY) === '1';
+} catch {
+  /* storage unavailable */
+}
+function setNightGame(on: boolean): void {
+  nightGame = on;
+  stadium.setNight(on);
+  try {
+    localStorage.setItem(NIGHT_KEY, on ? '1' : '0');
+  } catch {
+    /* storage unavailable */
+  }
+}
+stadium.setNight(nightGame);
+
 // A soft vignette drawn over the frame (darker toward the corners).
 const vignetteScene = new THREE.Scene();
 const vignetteCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
@@ -148,6 +167,8 @@ const home = new Home(
     game: startGame,
     profileChanged: useProfile,
     graphics: () => post.quality,
+    timeOfDay: () => (nightGame ? 'night' : 'day'),
+    setTimeOfDay: (t) => setNightGame(t === 'night'),
     setGraphics: (q: GraphicsQuality) => post.setQuality(q),
     season: (slot, profile, difficulty) => {
       home.hide();
@@ -276,6 +297,7 @@ if (new URLSearchParams(location.search).has('test')) {
     setPlateLoc: (x: number, y: number) => input.setPlateLoc({ x, y }, cam.camera),
     quit: quitToMenu,
     season: () => hub.state,
+    setNight: (on: boolean) => setNightGame(on),
     forceReplays: (v: boolean) => {
       tuning.forceReplays = v;
     },
